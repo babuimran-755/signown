@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="signed_pdfs" path="signed/" />
+    <cache-path name="capture_tmp" path="capture/" />
+</paths>

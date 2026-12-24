@@ -4,10 +4,32 @@ import {
   type VerifyResponse,
 } from "@signown/shared";
 import { escapeHtml, formatTimestamp, sha256FileHex } from "./hash.ts";
+import { obtainTurnstileToken, renderGoogleSignInButton } from "./integrations.ts";
 
 const appEl = document.getElementById("app") as HTMLElement;
 
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
+const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/+$/, "") ?? "";
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() || undefined;
+const TURNSTILE_SITE_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined)?.trim() || undefined;
+
+const SESSION_TOKEN_KEY = "signown_session_jwt";
+
+function getStoredToken(): string | null {
+  try {
+    return sessionStorage.getItem(SESSION_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setStoredToken(token: string | null) {
+  try {
+    if (token) sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    else sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
 
 function navigate(path: string) {
   history.pushState({}, "", path);
@@ -108,13 +130,25 @@ async function renderVerifyPage(recordId: string) {
     <section class="card">
       <div class="badge-privacy">Local-Only Hashing · No PDF Upload</div>
       <h1>Record <span class="mono">${escapeHtml(recordId)}</span></h1>
-      <p id="status">Loading signing record…</p>
+      <p id="status">${TURNSTILE_SITE_KEY ? "Complete the quick check below to load this record." : "Loading signing record…"}</p>
+      <div id="turnstile-container" class="${TURNSTILE_SITE_KEY ? "turnstile-box" : ""}"></div>
     </section>
   `;
 
+  const statusEl = document.getElementById("status") as HTMLElement;
+  const turnstileEl = document.getElementById("turnstile-container") as HTMLElement;
+
   let record: VerifyResponse | null = null;
   try {
-    const res = await fetch(`${API_BASE}/v1/verify/${encodeURIComponent(recordId)}`);
+    const turnstileToken = await obtainTurnstileToken(turnstileEl, TURNSTILE_SITE_KEY);
+    if (turnstileToken) {
+      statusEl.textContent = "Loading signing record…";
+    }
+
+    const headers: Record<string, string> = {};
+    if (turnstileToken) headers["X-Turnstile-Token"] = turnstileToken;
+
+    const res = await fetch(`${API_BASE}/v1/verify/${encodeURIComponent(recordId)}`, { headers });
     if (res.status === 404) {
       appEl.innerHTML = `
         <section class="card">
@@ -135,9 +169,13 @@ async function renderVerifyPage(recordId: string) {
       <section class="card">
         <h1>Could Not Load Record</h1>
         <p>${escapeHtml(err instanceof Error ? err.message : "Network error")}</p>
-        <a class="btn" href="/" data-link>Back</a>
+        <div class="btn-row">
+          <button class="btn" id="retry-btn" type="button">Retry</button>
+          <a class="btn btn-secondary" href="/" data-link>Back</a>
+        </div>
       </section>
     `;
+    document.getElementById("retry-btn")?.addEventListener("click", () => void renderVerifyPage(recordId));
     return;
   }
 
@@ -214,105 +252,301 @@ async function renderVerifyPage(recordId: string) {
   });
 }
 
-function renderAccountPage() {
+interface AccountUser {
+  id: string;
+  email: string;
+  display_name: string;
+  public_label: string | null;
+  show_masked_email: boolean;
+  public_preview: { display_name: string; masked_email: string | null };
+}
+
+interface AccountKey {
+  id: string;
+  device_label: string;
+  key_fingerprint: string;
+  status: string;
+  hardware_backed: string;
+  created_at: number;
+  revoked_at: number | null;
+}
+
+interface AccountRecord {
+  record_id: string;
+  doc_label: string | null;
+  status: string;
+  signed_at: number;
+  device_label: string;
+  key_status: string;
+}
+
+async function renderAccountPage() {
+  const token = getStoredToken();
   appEl.innerHTML = `
     <section class="card">
-      <h1>Revoke a Lost Device</h1>
+      <h1>Account &amp; Lost-Device Revocation</h1>
       <p>
-        If your phone is lost or stolen, sign in with Google below (or paste your short-lived
-        session token during local testing) to revoke its device key immediately. Existing PDFs
-        signed <em>before</em> revocation will show an amber warning with the revocation date.
+        Sign in with Google to revoke a lost or stolen device key, manage your public signer
+        privacy label, or withdraw a document signed by mistake.
       </p>
-      <div class="field">
-        <label for="token-input">SignOwn Access Token (JWT)</label>
-        <input id="token-input" type="text" placeholder="Connect Google Identity Services in production or paste JWT" />
-        <button id="load-keys-btn" class="btn" type="button">Load My Device Keys</button>
+      <div id="auth-panel" style="margin-top:1rem;">
+        <div id="gsi-button"></div>
+        <p id="auth-status" style="margin-top:0.5rem;font-size:0.88rem;"></p>
+        <details class="dev-toggle">
+          <summary>Developer JWT sign-in (local testing)</summary>
+          <div class="field">
+            <label for="token-input">SignOwn Access Token</label>
+            <input id="token-input" type="text" placeholder="Paste short-lived HS256 JWT" />
+            <button id="save-token-btn" class="btn btn-secondary" type="button">Use Token</button>
+          </div>
+        </details>
       </div>
-      <div id="keys-container" style="margin-top:1rem;"></div>
-      <p class="notice">
-        Production deployment wires Google Identity Services (<code>VITE_GOOGLE_CLIENT_ID</code>)
-        directly into <code>POST /v1/auth/google</code> to obtain a fresh access token without
-        manual copy-paste.
-      </p>
+      <div id="dashboard" style="margin-top:1rem;"></div>
     </section>
   `;
 
-  const loadBtn = document.getElementById("load-keys-btn") as HTMLButtonElement;
-  const keysContainer = document.getElementById("keys-container") as HTMLElement;
+  const authStatus = document.getElementById("auth-status") as HTMLElement;
+  const gsiContainer = document.getElementById("gsi-button") as HTMLElement;
+  const dashboard = document.getElementById("dashboard") as HTMLElement;
 
-  const loadKeys = async (token: string) => {
-    keysContainer.innerHTML = "<p>Loading keys…</p>";
-    const res = await fetch(`${API_BASE}/v1/keys`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) {
-      keysContainer.innerHTML = `<div class="verdict mismatch"><p>Could not load keys (HTTP ${res.status}).</p></div>`;
-      return;
-    }
-    const data = (await res.json()) as {
-      keys: Array<{
-        id: string;
-        device_label: string;
-        key_fingerprint: string;
-        status: string;
-        hardware_backed: string;
-        created_at: number;
-        revoked_at: number | null;
-      }>;
-    };
+  const loadDashboard = async (activeToken: string) => {
+    dashboard.innerHTML = "<p>Loading account…</p>";
+    const headers = { Authorization: `Bearer ${activeToken}` };
 
-    if (data.keys.length === 0) {
-      keysContainer.innerHTML = "<p>No registered device keys found.</p>";
+    const [meRes, keysRes, recordsRes] = await Promise.all([
+      fetch(`${API_BASE}/v1/me`, { headers }),
+      fetch(`${API_BASE}/v1/keys`, { headers }),
+      fetch(`${API_BASE}/v1/records?limit=10`, { headers }),
+    ]);
+
+    if (meRes.status === 401) {
+      setStoredToken(null);
+      dashboard.innerHTML = `<div class="verdict match-revoked"><p>Session expired. Please sign in again with Google.</p></div>`;
       return;
     }
 
-    keysContainer.innerHTML = data.keys
-      .map(
-        (k) => `
-      <div class="key-row">
+    if (!meRes.ok || !keysRes.ok) {
+      dashboard.innerHTML = `<div class="verdict mismatch"><p>Could not load account data (HTTP ${meRes.status}).</p></div>`;
+      return;
+    }
+
+    const { user } = (await meRes.json()) as { user: AccountUser };
+    const { keys } = (await keysRes.json()) as { keys: AccountKey[] };
+    const recordsData = recordsRes.ok
+      ? ((await recordsRes.json()) as { records: AccountRecord[] })
+      : { records: [] };
+
+    const preview = user.public_preview.masked_email
+      ? `${escapeHtml(user.public_preview.display_name)} (${escapeHtml(user.public_preview.masked_email)})`
+      : escapeHtml(user.public_preview.display_name);
+
+    dashboard.innerHTML = `
+      <hr class="section-divider" />
+      <div class="btn-row" style="justify-content:space-between;">
         <div>
-          <strong>${escapeHtml(k.device_label)}</strong> (${escapeHtml(k.hardware_backed)})<br/>
-          <span class="mono">${escapeHtml(k.key_fingerprint.slice(0, 16))}</span><br/>
-          <span style="font-size:0.84rem;color:var(--muted);">
-            Status: <strong>${escapeHtml(k.status)}</strong>${k.revoked_at ? ` · Revoked ${formatTimestamp(k.revoked_at)}` : ""}
-          </span>
+          <strong>${escapeHtml(user.display_name)}</strong>
+          <p style="font-size:0.84rem;">Public verify pages show: <strong>${preview}</strong></p>
         </div>
-        ${
-          k.status === "ACTIVE"
-            ? `<button class="btn btn-danger" data-revoke="${escapeHtml(k.id)}">Revoke Key</button>`
-            : ""
-        }
+        <div class="btn-row">
+          <button id="signout-btn" class="btn btn-secondary" type="button">Sign Out</button>
+          <button id="logout-all-btn" class="btn btn-danger" type="button">Revoke All Sessions</button>
+        </div>
       </div>
-    `,
-      )
-      .join("");
 
-    keysContainer.querySelectorAll<HTMLButtonElement>("button[data-revoke]").forEach((btn) => {
+      <form id="privacy-form" class="field">
+        <label for="public-label">Custom Public Label (optional — leave blank for abbreviated name)</label>
+        <input id="public-label" type="text" maxlength="60" value="${escapeHtml(user.public_label ?? "")}" placeholder="e.g. Muhammad I." />
+        <label class="checkbox-row">
+          <input id="show-masked-email" type="checkbox" ${user.show_masked_email ? "checked" : ""} />
+          <span>Show masked email on public verification pages</span>
+        </label>
+        <button class="btn btn-secondary" type="submit">Save Privacy Setting</button>
+        <span id="privacy-status" style="margin-left:0.6rem;font-size:0.85rem;color:var(--muted);"></span>
+      </form>
+
+      <hr class="section-divider" />
+      <h2 style="font-size:1.15rem;margin:0 0 0.5rem;">Registered Device Keys</h2>
+      ${
+        keys.length === 0
+          ? "<p>No device keys registered yet. Sign in from the SignOwn Android app to enroll your device.</p>"
+          : keys
+              .map(
+                (k) => `
+          <div class="key-row">
+            <div>
+              <strong>${escapeHtml(k.device_label)}</strong> (${escapeHtml(k.hardware_backed)})<br/>
+              <span class="mono">${escapeHtml(k.key_fingerprint.slice(0, 16))}</span><br/>
+              <span style="font-size:0.84rem;color:var(--muted);">
+                Status: <strong>${escapeHtml(k.status)}</strong>${k.revoked_at ? ` · Revoked ${formatTimestamp(k.revoked_at)}` : ""}
+              </span>
+            </div>
+            ${
+              k.status === "ACTIVE"
+                ? `<div class="btn-row">
+                    <select data-reason-for="${escapeHtml(k.id)}" style="width:auto;">
+                      <option value="LOST_DEVICE">Lost device</option>
+                      <option value="STOLEN_DEVICE">Stolen device</option>
+                      <option value="SUSPECTED_COMPROMISE">Suspected compromise</option>
+                      <option value="ROTATED">Replaced phone</option>
+                    </select>
+                    <button class="btn btn-danger" style="margin-top:0;" data-revoke="${escapeHtml(k.id)}">Revoke</button>
+                  </div>`
+                : ""
+            }
+          </div>
+        `,
+              )
+              .join("")
+      }
+
+      <hr class="section-divider" />
+      <h2 style="font-size:1.15rem;margin:0 0 0.5rem;">Recent Signing Records</h2>
+      ${
+        recordsData.records.length === 0
+          ? "<p>No signed documents yet.</p>"
+          : recordsData.records
+              .map(
+                (r) => `
+          <div class="key-row">
+            <div>
+              <a class="mono" href="/r/${encodeURIComponent(r.record_id)}" data-link>${escapeHtml(r.record_id)}</a>
+              ${r.doc_label ? ` — ${escapeHtml(r.doc_label)}` : ""}<br/>
+              <span style="font-size:0.84rem;color:var(--muted);">
+                ${formatTimestamp(r.signed_at)} · ${escapeHtml(r.device_label)} · <strong>${escapeHtml(r.status)}</strong>
+              </span>
+            </div>
+            ${
+              r.status === "VALID"
+                ? `<button class="btn btn-secondary" style="margin-top:0;" data-withdraw="${escapeHtml(r.record_id)}">Withdraw</button>`
+                : ""
+            }
+          </div>
+        `,
+              )
+              .join("")
+      }
+    `;
+
+    document.getElementById("signout-btn")?.addEventListener("click", () => {
+      setStoredToken(null);
+      void renderAccountPage();
+    });
+
+    document.getElementById("logout-all-btn")?.addEventListener("click", async () => {
+      if (!confirm("Sign out of every device and invalidate all active tokens?")) return;
+      const r = await fetch(`${API_BASE}/v1/auth/logout-all`, { method: "POST", headers });
+      if (r.ok) {
+        setStoredToken(null);
+        authStatus.textContent = "All sessions invalidated. Sign in again to continue.";
+        dashboard.innerHTML = "";
+      }
+    });
+
+    document.getElementById("privacy-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const labelVal = (document.getElementById("public-label") as HTMLInputElement).value.trim();
+      const showMasked = (document.getElementById("show-masked-email") as HTMLInputElement).checked;
+      const statusSpan = document.getElementById("privacy-status") as HTMLElement;
+      statusSpan.textContent = "Saving…";
+      const r = await fetch(`${API_BASE}/v1/me`, {
+        method: "PATCH",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          public_label: labelVal.length > 0 ? labelVal : null,
+          show_masked_email: showMasked,
+        }),
+      });
+      if (r.ok) {
+        statusSpan.textContent = "Saved.";
+        await loadDashboard(activeToken);
+      } else {
+        statusSpan.textContent = `Error (HTTP ${r.status})`;
+      }
+    });
+
+    dashboard.querySelectorAll<HTMLButtonElement>("button[data-revoke]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const keyId = btn.dataset.revoke!;
+        const reasonSelect = dashboard.querySelector<HTMLSelectElement>(
+          `select[data-reason-for="${CSS.escape(keyId)}"]`,
+        );
+        const reason = reasonSelect?.value ?? "LOST_DEVICE";
+        if (!confirm(`Revoke key ${keyId.slice(0, 8)}… (${reason})? It will no longer be able to sign new PDFs.`)) {
+          return;
+        }
         btn.disabled = true;
         const r = await fetch(`${API_BASE}/v1/keys/${encodeURIComponent(keyId)}/revoke`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ reason: "LOST_DEVICE" }),
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ reason }),
         });
         if (r.ok) {
-          await loadKeys(token);
+          await loadDashboard(activeToken);
         } else {
           btn.disabled = false;
-          alert(`Revocation failed (HTTP ${r.status}). Fresh Google sign-in may be required.`);
+          alert(`Revocation failed (HTTP ${r.status}). Fresh Google sign-in (within 15 min) is required.`);
+        }
+      });
+    });
+
+    dashboard.querySelectorAll<HTMLButtonElement>("button[data-withdraw]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const recordId = btn.dataset.withdraw!;
+        const reason = prompt("Reason for withdrawing this signing record:", "Signed wrong file");
+        if (!reason || reason.trim().length < 2) return;
+        btn.disabled = true;
+        const r = await fetch(`${API_BASE}/v1/records/${encodeURIComponent(recordId)}/withdraw`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: reason.trim() }),
+        });
+        if (r.ok) {
+          await loadDashboard(activeToken);
+        } else {
+          btn.disabled = false;
+          alert(`Withdrawal failed (HTTP ${r.status}). Fresh Google sign-in may be required.`);
         }
       });
     });
   };
 
-  loadBtn.addEventListener("click", () => {
-    const token = (document.getElementById("token-input") as HTMLInputElement).value.trim();
-    if (token) void loadKeys(token);
+  document.getElementById("save-token-btn")?.addEventListener("click", () => {
+    const manual = (document.getElementById("token-input") as HTMLInputElement).value.trim();
+    if (manual) {
+      setStoredToken(manual);
+      void loadDashboard(manual);
+    }
   });
+
+  if (GOOGLE_CLIENT_ID) {
+    try {
+      await renderGoogleSignInButton(gsiContainer, GOOGLE_CLIENT_ID, async (idToken) => {
+        authStatus.textContent = "Signing in…";
+        const res = await fetch(`${API_BASE}/v1/auth/google`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id_token: idToken }),
+        });
+        if (!res.ok) {
+          authStatus.textContent = `Sign-in failed (HTTP ${res.status}).`;
+          return;
+        }
+        const data = (await res.json()) as { access_token: string };
+        setStoredToken(data.access_token);
+        authStatus.textContent = "";
+        await loadDashboard(data.access_token);
+      });
+    } catch (err) {
+      authStatus.textContent = err instanceof Error ? err.message : "Could not load Google Sign-In.";
+    }
+  } else {
+    authStatus.textContent =
+      "Google Sign-In button activates once VITE_GOOGLE_CLIENT_ID is configured.";
+  }
+
+  if (token) {
+    await loadDashboard(token);
+  }
 }
 
 function renderRoute() {
@@ -321,7 +555,7 @@ function renderRoute() {
     const recordId = decodeURIComponent(path.slice(3)).replace(/\/+$/, "").toUpperCase();
     void renderVerifyPage(recordId);
   } else if (path === "/account") {
-    renderAccountPage();
+    void renderAccountPage();
   } else {
     renderHome();
   }
