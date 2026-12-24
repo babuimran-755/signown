@@ -15,17 +15,45 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Configure your deployed Worker URL and Google Web OAuth Client ID via gradle.properties or CI.
-        buildConfigField(
-            "String",
-            "API_BASE_URL",
-            "\"${project.findProperty("SIGNOWN_API_BASE_URL") ?: "https://verify.signown.app"}\"",
-        )
-        buildConfigField(
-            "String",
-            "GOOGLE_WEB_CLIENT_ID",
-            "\"${project.findProperty("SIGNOWN_GOOGLE_WEB_CLIENT_ID") ?: ""}\"",
-        )
+        // Configure your deployed Worker URL and Google Web OAuth Client ID via gradle.properties or CI env vars.
+        val apiBaseUrl = (project.findProperty("SIGNOWN_API_BASE_URL")?.toString()?.takeIf { it.isNotBlank() }
+            ?: System.getenv("SIGNOWN_API_BASE_URL")?.takeIf { it.isNotBlank() }
+            ?: "https://verify.signown.app")
+        val googleWebClientId = (project.findProperty("SIGNOWN_GOOGLE_WEB_CLIENT_ID")?.toString()?.takeIf { it.isNotBlank() }
+            ?: System.getenv("SIGNOWN_GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }
+            ?: "")
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
+    }
+
+    val keystorePath = System.getenv("SIGNOWN_KEYSTORE_PATH")
+    val keystorePassword = System.getenv("SIGNOWN_KEYSTORE_PASSWORD")
+    val keyAliasName = System.getenv("SIGNOWN_KEY_ALIAS")
+    val keyPasswordValue = System.getenv("SIGNOWN_KEY_PASSWORD")
+    val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
+        file(keystorePath).exists() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasName.isNullOrBlank() &&
+        !keyPasswordValue.isNullOrBlank()
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {
