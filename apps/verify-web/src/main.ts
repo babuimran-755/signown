@@ -206,6 +206,10 @@ async function renderVerifyPage(recordId: string) {
           <strong>Key Fingerprint</strong>
           <span class="mono">${escapeHtml(record.key.fingerprint)}</span>
         </div>
+        <div class="meta-item">
+          <strong>Protection Layers</strong>
+          <span>${record.pdf_sig_embedded ? "Ledger hash + QR + Embedded CMS/PAdES" : "Ledger hash + QR"}</span>
+        </div>
       </div>
 
       <label id="dropzone" class="dropzone" for="pdf-input">

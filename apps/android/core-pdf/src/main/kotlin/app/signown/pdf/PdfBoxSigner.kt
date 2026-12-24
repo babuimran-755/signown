@@ -12,13 +12,12 @@ import java.io.File
 import kotlin.math.PI
 
 /**
- * Layer 1 PdfSigner implementation powered by PdfBox-Android (Apache 2.0).
- * Embeds the transparent signature PNG, a crisp verification QR code, and a compact
- * caption onto the chosen PDF page(s), saves the final PDF, and returns the SHA-256
- * digest computed strictly over the FINAL saved file bytes.
- *
- * Layer 2 (embedded CMS/PAdES /Type /Sig dictionary) plugs cleanly into this class
- * behind the same PdfSigner interface without changing UI callers.
+ * Dual-layer PdfSigner implementation powered by PdfBox-Android (Apache 2.0) + BouncyCastle:
+ * - Layer 1 (`embedAndFinalize`): embeds transparent signature PNG + QR code + caption,
+ *   saves the final PDF, and returns the SHA-256 digest over the FINAL saved file bytes.
+ * - Layer 2 (`prepareEmbeddedSignature` + `finalizeEmbeddedSignature`): additionally embeds
+ *   a detached PAdES-B-B (`ETSI.CAdES.detached`) `/Type /Sig` dictionary via incremental update
+ *   before computing `finalSha256Hex` over the entire final PDF file.
  */
 class PdfBoxSigner(context: Context) : PdfSigner {
     init {
@@ -26,8 +25,61 @@ class PdfBoxSigner(context: Context) : PdfSigner {
     }
 
     override fun embedAndFinalize(request: EmbedRequest): EmbedResult {
-        request.outputPdf.parentFile?.mkdirs()
+        val pageCount = stampVisualElements(request, request.outputPdf)
 
+        // Compute SHA-256 strictly over the FINAL written PDF bytes!
+        val finalHash = sha256FileHex(request.outputPdf)
+        return EmbedResult(
+            outputPdf = request.outputPdf,
+            finalSha256Hex = finalHash,
+            fileSizeBytes = request.outputPdf.length(),
+            pageCount = pageCount,
+            cmsEmbedded = false,
+        )
+    }
+
+    /**
+     * Phase 3b step 1: stamps visual signature + QR onto a temporary PDF, reloads it cleanly,
+     * reserves a /Type /Sig placeholder (ETSI.CAdES.detached), and returns the exact DER
+     * SignedAttributes bytes to sign via BiometricPrompt.CryptoObject.
+     */
+    fun prepareEmbeddedSignature(
+        request: EmbedRequest,
+        cmsConfig: CmsSignatureConfig,
+        signerName: String,
+    ): PreparedPdfSignature {
+        request.outputPdf.parentFile?.mkdirs()
+        val tempStamped = File(
+            request.outputPdf.parentFile,
+            ".tmp_stamped_${System.nanoTime()}.pdf",
+        )
+        try {
+            stampVisualElements(request, tempStamped)
+            return PdfBoxCmsEmbedder.prepare(
+                inputPdf = tempStamped,
+                outputPdf = request.outputPdf,
+                cmsConfig = cmsConfig,
+                signerName = signerName,
+                reason = "Signed with SignOwn hardware key · Verify: ${request.verifyUrl}",
+                tempFileToDelete = tempStamped,
+            )
+        } catch (err: Throwable) {
+            if (tempStamped.exists()) tempStamped.delete()
+            throw err
+        }
+    }
+
+    /**
+     * Phase 3b step 2: embeds the hardware-generated ASN.1 DER ECDSA signature into the CMS
+     * container, populates /Contents in the PDF, and computes finalSha256Hex over the final file.
+     */
+    fun finalizeEmbeddedSignature(
+        prepared: PreparedPdfSignature,
+        signatureDer: ByteArray,
+    ): EmbedResult = PdfBoxCmsEmbedder.finalize(prepared, signatureDer)
+
+    private fun stampVisualElements(request: EmbedRequest, destination: File): Int {
+        destination.parentFile?.mkdirs()
         var pageCount = 0
         PDDocument.load(request.sourcePdf).use { doc ->
             pageCount = doc.numberOfPages
@@ -47,20 +99,16 @@ class PdfBoxSigner(context: Context) : PdfSigner {
             drawImageOnPage(doc, request.signaturePlacement, sigImage)
 
             // Draw QR code + subtle verification ID caption underneath
-            drawImageOnPage(doc, request.qrPlacement, qrImage, caption = "Verify: ${request.verifyUrl.substringAfterLast('/')}")
+            drawImageOnPage(
+                doc,
+                request.qrPlacement,
+                qrImage,
+                caption = "Verify: ${request.verifyUrl.substringAfterLast('/')}",
+            )
 
-            doc.save(request.outputPdf)
+            doc.save(destination)
         }
-
-        // Compute SHA-256 strictly over the FINAL written PDF bytes!
-        val finalHash = sha256FileHex(request.outputPdf)
-        return EmbedResult(
-            outputPdf = request.outputPdf,
-            finalSha256Hex = finalHash,
-            fileSizeBytes = request.outputPdf.length(),
-            pageCount = pageCount,
-            cmsEmbedded = false,
-        )
+        return pageCount
     }
 
     private fun drawImageOnPage(

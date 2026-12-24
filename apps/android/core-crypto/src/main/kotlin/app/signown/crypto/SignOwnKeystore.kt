@@ -48,9 +48,21 @@ class SignOwnKeystore(
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    fun getCertificate(): java.security.cert.X509Certificate {
+        return keyStore.getCertificate(keyAlias) as? java.security.cert.X509Certificate
+            ?: error("Signing key certificate not generated")
+    }
+
+    fun getCertificateChain(): List<java.security.cert.X509Certificate> {
+        val chain = keyStore.getCertificateChain(keyAlias)
+            ?.filterIsInstance<java.security.cert.X509Certificate>()
+            .orEmpty()
+        return if (chain.isNotEmpty()) chain else listOf(getCertificate())
+    }
+
     /**
      * Returns a Signature object ready to wrap inside BiometricPrompt.CryptoObject.
-     * After biometric success, pass cryptoObject.signature to finalizeSignature().
+     * After biometric success, pass cryptoObject.signature to finalizeSignatureDer() or finalizeSignatureBase64Url().
      */
     fun initSignatureForBiometric(): Signature {
         val privateKey = keyStore.getKey(keyAlias, null) as? PrivateKey ?: error("Signing key missing")
@@ -59,9 +71,14 @@ class SignOwnKeystore(
         }
     }
 
+    /** Signs raw bytes (e.g. DER-encoded CMS SignedAttributes) and returns ASN.1 DER ECDSA signature bytes. */
+    fun finalizeSignatureDer(signature: Signature, bytesToSign: ByteArray): ByteArray {
+        signature.update(bytesToSign)
+        return signature.sign()
+    }
+
     fun finalizeSignatureBase64Url(signature: Signature, canonicalMessage: String): String {
-        signature.update(canonicalMessage.toByteArray(Charsets.UTF_8))
-        val derBytes = signature.sign()
+        val derBytes = finalizeSignatureDer(signature, canonicalMessage.toByteArray(Charsets.UTF_8))
         val p1363 = DerToP1363.convert(derBytes)
         return Base64.encodeToString(p1363, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }

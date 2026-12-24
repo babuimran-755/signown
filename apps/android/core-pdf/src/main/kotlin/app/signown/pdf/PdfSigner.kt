@@ -1,5 +1,6 @@
 package app.signown.pdf
 
+import java.io.Closeable
 import java.io.File
 import java.security.MessageDigest
 
@@ -33,6 +34,16 @@ data class EmbedResult(
     val pageCount: Int,
     val cmsEmbedded: Boolean,
 )
+
+/**
+ * Holds an open PDF incremental-signing session waiting for the hardware ECDSA signature
+ * over [bytesToSign] (the DER-encoded CMS SignedAttributes). Always close on cancel/error.
+ */
+interface PreparedPdfSignature : Closeable {
+    val bytesToSign: ByteArray
+    val pageCount: Int
+    val outputPdf: File
+}
 
 /**
  * Isolates PDF manipulation library (e.g. PdfBox-Android Apache 2.0) behind a clean contract.

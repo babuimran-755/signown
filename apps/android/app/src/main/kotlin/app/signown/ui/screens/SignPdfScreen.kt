@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -55,13 +56,14 @@ import kotlin.math.roundToInt
 @Composable
 fun SignPdfScreen(
     state: SignOwnUiState,
-    onSignPdf: (File, NormalizedPlacement, NormalizedPlacement) -> Unit,
+    onSignPdf: (File, NormalizedPlacement, NormalizedPlacement, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var pickedPdf by remember { mutableStateOf<File?>(null) }
     var pageIndex by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(0) }
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var embedCms by remember { mutableStateOf(true) }
 
     // Normalized [0..1] top-left positions on the previewed PDF page
     var sigX by remember { mutableFloatStateOf(0.10f) }
@@ -101,7 +103,7 @@ fun SignPdfScreen(
         val page = renderer.openPage(safeIdx)
         val bmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
         bmp.eraseColor(android.graphics.Color.WHITE)
-        page.render(bmp, null, null, PdfRenderer.RENDER_MODE_FOR_DISPLAY)
+        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
         page.close()
         pageBitmap = bmp
 
@@ -225,6 +227,32 @@ fun SignPdfScreen(
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        "Embed CMS/PAdES signature",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        if (embedCms) {
+                            "Adds ETSI.CAdES.detached /Type /Sig inside PDF (2 fingerprint prompts)."
+                        } else {
+                            "Uses QR + ledger hash only (1 fingerprint prompt)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = embedCms,
+                    onCheckedChange = { embedCms = it },
+                )
+            }
+
             Button(
                 onClick = {
                     val file = pickedPdf ?: return@Button
@@ -234,12 +262,13 @@ fun SignPdfScreen(
                         file,
                         NormalizedPlacement(pageIndex, sigX, sigY, sigW, sigH),
                         NormalizedPlacement(pageIndex, qrX, safeQrY, qrSize, qrH),
+                        embedCms,
                     )
                 },
                 enabled = !state.isBusy && state.hasSavedSignature && state.activeKeyId != null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Confirm with Fingerprint & Sign")
+                Text(if (embedCms) "Confirm & Sign (CMS + Ledger)" else "Confirm with Fingerprint & Sign")
             }
         }
 

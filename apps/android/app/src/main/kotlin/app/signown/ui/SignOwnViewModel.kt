@@ -18,7 +18,9 @@ import app.signown.cv.OneTimeCodeGenerator
 import app.signown.data.HistoryRecord
 import app.signown.data.RegisteredKey
 import app.signown.data.SignOwnApiClient
+import app.signown.pdf.CmsSignatureConfig
 import app.signown.pdf.EmbedRequest
+import app.signown.pdf.EmbedResult
 import app.signown.pdf.NormalizedPlacement
 import app.signown.pdf.PdfBoxSigner
 import kotlinx.coroutines.Dispatchers
@@ -219,6 +221,7 @@ class SignOwnViewModel(app: Application) : AndroidViewModel(app) {
         signaturePlacement: NormalizedPlacement,
         qrPlacement: NormalizedPlacement,
         docLabel: String? = null,
+        embedCms: Boolean = true,
     ) {
         val token = session.accessToken ?: run {
             _state.update { it.copy(error = "Please sign in first.") }
@@ -237,18 +240,67 @@ class SignOwnViewModel(app: Application) : AndroidViewModel(app) {
 
                 val challenge = api.requestSignChallenge(token, keyId)
                 val outFile = File(getApplication<Application>().cacheDir, "signed/signown_${challenge.recordId}.pdf")
+                val embedRequest = EmbedRequest(
+                    sourcePdf = sourcePdf,
+                    outputPdf = outFile,
+                    signaturePng = sigPng,
+                    signaturePlacement = signaturePlacement,
+                    verifyUrl = challenge.verifyUrl,
+                    qrPlacement = qrPlacement,
+                    embedCmsSignature = embedCms,
+                )
 
-                val embedded = withContext(Dispatchers.IO) {
-                    pdfSigner.embedAndFinalize(
-                        EmbedRequest(
-                            sourcePdf = sourcePdf,
-                            outputPdf = outFile,
-                            signaturePng = sigPng,
-                            signaturePlacement = signaturePlacement,
-                            verifyUrl = challenge.verifyUrl,
-                            qrPlacement = qrPlacement,
-                        ),
-                    )
+                val embedded: EmbedResult = if (embedCms) {
+                    val signerName = buildString {
+                        append(_state.value.displayName.ifBlank { "SignOwn Signer" })
+                        val fp = runCatching { keystore.getKeyFingerprintHex().take(8) }.getOrNull()
+                        if (fp != null) append(" (SignOwn $fp)")
+                    }
+                    val cmsConfig = withContext(Dispatchers.IO) {
+                        CmsSignatureConfig(
+                            certificate = keystore.getCertificate(),
+                            certificateChain = keystore.getCertificateChain(),
+                        )
+                    }
+                    val prepared = withContext(Dispatchers.IO) {
+                        pdfSigner.prepareEmbeddedSignature(embedRequest, cmsConfig, signerName)
+                    }
+                    try {
+                        when (
+                            val cmsSigned = BiometricSigner.signBytesWithBiometric(
+                                activity = activity,
+                                keystore = keystore,
+                                bytesToSign = prepared.bytesToSign,
+                                title = "Embed PDF Signature (1/2)",
+                                subtitle = "Confirm fingerprint to sign embedded CMS/PAdES certificate",
+                            )
+                        ) {
+                            is BiometricSigner.BytesResult.Signed -> {
+                                withContext(Dispatchers.IO) {
+                                    pdfSigner.finalizeEmbeddedSignature(prepared, cmsSigned.derBytes)
+                                }
+                            }
+                            BiometricSigner.BytesResult.KeyInvalidated -> {
+                                _state.update {
+                                    it.copy(
+                                        isBusy = false,
+                                        error = "Signing key was invalidated because biometrics changed. Enroll a new key.",
+                                    )
+                                }
+                                return@launch
+                            }
+                            is BiometricSigner.BytesResult.Cancelled -> {
+                                _state.update { it.copy(isBusy = false, error = cmsSigned.message) }
+                                return@launch
+                            }
+                        }
+                    } finally {
+                        prepared.close()
+                    }
+                } else {
+                    withContext(Dispatchers.IO) {
+                        pdfSigner.embedAndFinalize(embedRequest)
+                    }
                 }
 
                 val canonical = keystore.buildSigningRecordMessage(
@@ -259,12 +311,13 @@ class SignOwnViewModel(app: Application) : AndroidViewModel(app) {
                     expiresAtMs = challenge.expiresAt,
                 )
 
+                val promptTitle = if (embedCms) "Record PDF Hash (2/2)" else "Sign PDF"
                 when (
                     val signed = BiometricSigner.signWithBiometric(
                         activity = activity,
                         keystore = keystore,
                         canonicalMessage = canonical,
-                        title = "Sign PDF",
+                        title = promptTitle,
                         subtitle = "Confirm fingerprint to lock hash ${embedded.finalSha256Hex.take(10)}…",
                     )
                 ) {
@@ -281,12 +334,13 @@ class SignOwnViewModel(app: Application) : AndroidViewModel(app) {
                             cmsEmbedded = embedded.cmsEmbedded,
                             docLabel = docLabel,
                         )
+                        val modeLabel = if (embedded.cmsEmbedded) "CMS/PAdES + ledger" else "ledger"
                         _state.update {
                             it.copy(
                                 isBusy = false,
                                 lastSignedPdf = embedded.outputPdf,
                                 lastVerifyUrl = committed.verifyUrl,
-                                message = "PDF signed & recorded (${committed.recordId}).",
+                                message = "PDF signed & recorded ($modeLabel · ${committed.recordId}).",
                             )
                         }
                         refreshAccountData()

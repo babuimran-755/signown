@@ -21,6 +21,12 @@ object BiometricSigner {
         data class Cancelled(val message: String) : Result()
     }
 
+    sealed class BytesResult {
+        data class Signed(val derBytes: ByteArray) : BytesResult()
+        data object KeyInvalidated : BytesResult()
+        data class Cancelled(val message: String) : BytesResult()
+    }
+
     fun isStrongBiometricAvailable(activity: FragmentActivity): Boolean {
         val manager = BiometricManager.from(activity)
         return manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
@@ -34,10 +40,39 @@ object BiometricSigner {
         title: String = "Confirm Signature",
         subtitle: String = "Verify your fingerprint to apply this cryptographic signature",
     ): Result {
+        return when (
+            val res = signBytesWithBiometric(
+                activity = activity,
+                keystore = keystore,
+                bytesToSign = canonicalMessage.toByteArray(Charsets.UTF_8),
+                title = title,
+                subtitle = subtitle,
+            )
+        ) {
+            is BytesResult.Signed -> {
+                val p1363 = DerToP1363.convert(res.derBytes)
+                val b64 = android.util.Base64.encodeToString(
+                    p1363,
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING,
+                )
+                Result.Signed(b64)
+            }
+            BytesResult.KeyInvalidated -> Result.KeyInvalidated
+            is BytesResult.Cancelled -> Result.Cancelled(res.message)
+        }
+    }
+
+    suspend fun signBytesWithBiometric(
+        activity: FragmentActivity,
+        keystore: SignOwnKeystore,
+        bytesToSign: ByteArray,
+        title: String = "Confirm Signature",
+        subtitle: String = "Verify your fingerprint to apply this cryptographic signature",
+    ): BytesResult {
         val signature: Signature = try {
             keystore.initSignatureForBiometric()
         } catch (_: KeyPermanentlyInvalidatedException) {
-            return Result.KeyInvalidated
+            return BytesResult.KeyInvalidated
         }
 
         val executor = ContextCompat.getMainExecutor(activity)
@@ -56,12 +91,12 @@ object BiometricSigner {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                         val unlocked = result.cryptoObject?.signature
                         if (unlocked == null) {
-                            cont.resume(Result.Cancelled("Biometric crypto object unavailable."))
+                            cont.resume(BytesResult.Cancelled("Biometric crypto object unavailable."))
                             return
                         }
                         try {
-                            val b64 = keystore.finalizeSignatureBase64Url(unlocked, canonicalMessage)
-                            cont.resume(Result.Signed(b64))
+                            val derBytes = keystore.finalizeSignatureDer(unlocked, bytesToSign)
+                            cont.resume(BytesResult.Signed(derBytes))
                         } catch (err: Exception) {
                             cont.resumeWithException(err)
                         }
@@ -69,7 +104,7 @@ object BiometricSigner {
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                         if (cont.isActive) {
-                            cont.resume(Result.Cancelled(errString.toString()))
+                            cont.resume(BytesResult.Cancelled(errString.toString()))
                         }
                     }
                 },

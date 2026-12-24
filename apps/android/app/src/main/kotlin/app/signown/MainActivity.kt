@@ -144,8 +144,8 @@ private fun SignOwnApp(activity: FragmentActivity, viewModel: SignOwnViewModel) 
                     when (tab) {
                         0 -> SignPdfScreen(
                             state = state,
-                            onSignPdf = { file, sigPlace, qrPlace ->
-                                viewModel.signPdf(activity, file, sigPlace, qrPlace)
+                            onSignPdf = { file, sigPlace, qrPlace, embedCms ->
+                                viewModel.signPdf(activity, file, sigPlace, qrPlace, embedCms = embedCms)
                             },
                         )
                         1 -> CaptureSignatureScreen(
