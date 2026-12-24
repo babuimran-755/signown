@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>SignOwn — Verify PDF Signature</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" data-link>
+        <span class="brand-mark">S</span>
+        <span>SignOwn</span>
+      </a>
+      <nav class="nav">
+        <a href="/" data-link>Verify</a>
+        <a href="/account" data-link>Revoke Lost Device</a>
+      </nav>
+    </header>
+    <main id="app" class="container"></main>
+    <footer class="footer">
+      <p>
+        <strong>Zero-upload verification:</strong> Your PDF never leaves this browser. Hashing runs
+        locally with WebCrypto SHA-256.
+      </p>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

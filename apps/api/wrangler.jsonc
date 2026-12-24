@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "signown",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "assets": {
+    "directory": "../verify-web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/v1/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "signown-db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "VERIFY_BASE_URL": "https://verify.signown.app",
+    "GOOGLE_CLIENT_IDS": "REPLACE_WITH_ANDROID_AND_WEB_OAUTH_CLIENT_IDS",
+    "TURNSTILE_ENABLED": "true",
+    "ALLOWED_ORIGINS": "https://verify.signown.app,http://localhost:5173"
+  },
+  "triggers": {
+    "crons": ["0 3 * * *"]
+  }
+}

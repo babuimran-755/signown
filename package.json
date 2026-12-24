@@ -1,0 +1,25 @@
+{
+  "name": "signown",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Hash-only PDF signing and tamper detection (Android Keystore + Cloudflare Workers/D1 + zero-upload web verifier)",
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/verify-web"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "dev:api": "npm --workspace @signown/api run dev",
+    "dev:web": "npm --workspace @signown/verify-web run dev"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

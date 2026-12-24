@@ -1,0 +1,30 @@
+# Node / JS / Cloudflare
+node_modules/
+dist/
+build/
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.env.example
+*.log
+coverage/
+.DS_Store
+Thumbs.db
+
+# Android / Gradle
+apps/android/.gradle/
+apps/android/local.properties
+apps/android/.idea/
+apps/android/**/build/
+apps/android/captures/
+*.apk
+*.aab
+*.keystore
+*.jks
+google-services.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
