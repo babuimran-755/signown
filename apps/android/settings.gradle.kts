@@ -1,6 +1,10 @@
 pluginManagement {
     repositories {
         google()
+        // Google's mirror of Maven Central comes first because Central rate-limits shared
+        // machines such as CI runners (HTTP 429), and Gradle then stops instead of trying the
+        // next repository. Central itself still serves anything the mirror lacks.
+        maven("https://maven-central.storage-download.googleapis.com/maven2")
         mavenCentral()
         gradlePluginPortal()
     }
@@ -10,11 +14,7 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        // Maven Central rate-limits shared CI machines (HTTP 429) on Robolectric's large files,
-        // so those come from Google's mirror of it.
-        maven("https://maven-central.storage-download.googleapis.com/maven2") {
-            content { includeGroup("org.robolectric") }
-        }
+        maven("https://maven-central.storage-download.googleapis.com/maven2")
         mavenCentral()
     }
 }

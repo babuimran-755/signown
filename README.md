@@ -81,6 +81,10 @@ Open `apps/android/` in Android Studio, or run `./gradlew :app:assembleDebug`. W
 | `SIGNOWN_CLERK_PUBLISHABLE_KEY` | Shows account sign-in. Never put the Clerk *secret* key in the app. |
 | `SIGNOWN_API_BASE_URL` | Offers public QR records to signed-in accounts. |
 
+You need JDK 17 or newer and the Android SDK (platform 36). Android Studio provides both; on the command line set `ANDROID_HOME`, or `sdk.dir` in `apps/android/local.properties`.
+
+**Releases:** pushing a tag such as `v0.2.0` builds an APK and publishes it on GitHub. For a properly signed one, add the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Without them the workflow publishes a debug APK signed with a new key each time, which cannot update an earlier install: people must uninstall first, and that erases their saved signature and stamp. Keep a safe copy of the keystore, because updates are impossible without it.
+
 In the Clerk dashboard, enable the **Native API**, add the Android app (`app.signown`) and allow the redirect URL `clerk://app.signown.callback`. Use the same Clerk application for the app, the web page and the Worker.
 
 ## Honest Trust Notice
