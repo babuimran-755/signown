@@ -1,6 +1,7 @@
 package app.signown
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
@@ -9,8 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -22,24 +23,23 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.credentials.CredentialManager
-import androidx.credentials.GetCredentialRequest
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.signown.data.ClerkAuth
 import app.signown.ui.SignOwnTheme
 import app.signown.ui.SignOwnViewModel
-import app.signown.ui.screens.AuthScreen
-import app.signown.ui.screens.CaptureSignatureScreen
 import app.signown.ui.screens.HistoryScreen
+import app.signown.ui.screens.MarksScreen
+import app.signown.ui.screens.SetupScreen
 import app.signown.ui.screens.SignPdfScreen
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -47,6 +47,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!BuildConfig.DEBUG) {
+            // Keeps the signature out of screenshots, screen recordings and the recent-apps list.
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        }
         setContent {
             SignOwnTheme {
                 SignOwnApp(activity = this, viewModel = viewModel)
@@ -55,113 +59,83 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+private enum class Tab(val label: String, val icon: ImageVector) {
+    SIGN("Sign", Icons.Default.Description),
+    MARKS("Signature & stamp", Icons.Default.Draw),
+    HISTORY("History", Icons.Default.History),
+}
+
 @Composable
 private fun SignOwnApp(activity: FragmentActivity, viewModel: SignOwnViewModel) {
-    val state by viewModel.state.collectAsState()
-    val snackbarHost = remember { SnackbarHostState() }
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbars = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(Tab.SIGN) }
+    val ready = state.profile != null && state.keyReady
 
     LaunchedEffect(state.message, state.error) {
-        val text = state.error ?: state.message
-        if (text != null) {
-            snackbarHost.showSnackbar(text)
-            viewModel.clearNotices()
-        }
-    }
-
-    val startGoogleSignIn: () -> Unit = {
-        val serverClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID
-        if (serverClientId.isBlank()) {
-            scope.launch {
-                snackbarHost.showSnackbar("Set SIGNOWN_GOOGLE_WEB_CLIENT_ID in gradle.properties first.")
-            }
-        } else {
-            scope.launch {
-                runCatching {
-                    val manager = CredentialManager.create(activity)
-                    val googleOption = GetGoogleIdOption.Builder()
-                        .setFilterByAuthorizedAccounts(false)
-                        .setServerClientId(serverClientId)
-                        .build()
-                    val req = GetCredentialRequest.Builder().addCredentialOption(googleOption).build()
-                    val res = manager.getCredential(activity, req)
-                    val cred = GoogleIdTokenCredential.createFrom(res.credential.data)
-                    viewModel.signInWithGoogleIdToken(cred.idToken)
-                }.onFailure { err ->
-                    snackbarHost.showSnackbar(err.message ?: "Google Sign-In cancelled.")
-                }
-            }
-        }
+        val text = state.error ?: state.message ?: return@LaunchedEffect
+        snackbars.showSnackbar(text)
+        viewModel.clearNotices()
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHost) },
+        snackbarHost = { SnackbarHost(snackbars) },
         bottomBar = {
-            if (state.isSignedIn && state.activeKeyId != null) {
+            if (ready) {
                 NavigationBar {
-                    NavigationBarItem(
-                        selected = tab == 0,
-                        onClick = { tab = 0 },
-                        icon = { Icon(Icons.Default.Description, contentDescription = "Sign") },
-                        label = { Text("Sign PDF") },
-                    )
-                    NavigationBarItem(
-                        selected = tab == 1,
-                        onClick = { tab = 1 },
-                        icon = { Icon(Icons.Default.CameraAlt, contentDescription = "Capture") },
-                        label = { Text("Signature") },
-                    )
-                    NavigationBarItem(
-                        selected = tab == 2,
-                        onClick = {
-                            tab = 2
-                            viewModel.refreshAccountData()
-                        },
-                        icon = { Icon(Icons.Default.History, contentDescription = "History") },
-                        label = { Text("History") },
-                    )
+                    Tab.entries.forEach { item ->
+                        NavigationBarItem(
+                            selected = tab == item,
+                            onClick = {
+                                tab = item
+                                if (item == Tab.HISTORY) viewModel.refreshRecords()
+                            },
+                            icon = { Icon(item.icon, contentDescription = null) },
+                            label = { Text(item.label) },
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            if (state.isBusy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            Box(modifier = Modifier.weight(1f)) {
-                if (!state.isSignedIn || state.activeKeyId == null) {
-                    AuthScreen(
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (state.isBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Box(Modifier.weight(1f)) {
+                when {
+                    !ready -> SetupScreen(
                         state = state,
-                        onGoogleSignIn = startGoogleSignIn,
-                        onEnrollDevice = { viewModel.enrollDeviceKey(activity) },
+                        accountsAvailable = ClerkAuth.isConfigured,
+                        onSignIn = viewModel::signInWithClerk,
+                        onUseOnThisPhone = viewModel::useOnThisPhone,
+                        onCreateKey = { viewModel.createSigningKey(activity, it) },
+                        onSignOut = viewModel::signOut,
                     )
-                } else {
-                    when (tab) {
-                        0 -> SignPdfScreen(
-                            state = state,
-                            onSignPdf = { file, sigPlace, qrPlace, embedCms ->
-                                viewModel.signPdf(activity, file, sigPlace, qrPlace, embedCms = embedCms)
-                            },
-                        )
-                        1 -> CaptureSignatureScreen(
-                            state = state,
-                            onRefreshCode = viewModel::refreshCaptureCode,
-                            onSelectInk = viewModel::selectInkPreset,
-                            onPhotoSelected = viewModel::processAndSaveSignature,
-                        )
-                        else -> HistoryScreen(
-                            state = state,
-                            onRefresh = viewModel::refreshAccountData,
-                            onRevokeKey = viewModel::revokeKey,
-                            onWithdrawRecord = { id -> viewModel.withdrawRecord(id) },
-                            onSignOut = viewModel::signOut,
-                        )
-                    }
+                    tab == Tab.SIGN -> SignPdfScreen(
+                        state = state,
+                        onOpenPdf = viewModel::openPdf,
+                        onSign = { plan, embed -> viewModel.signPdf(activity, plan, embed) },
+                        onExport = viewModel::exportSigned,
+                        onGoToMarks = { tab = Tab.MARKS },
+                    )
+                    tab == Tab.MARKS -> MarksScreen(
+                        state = state,
+                        onPicture = viewModel::loadPhoto,
+                        onCancelPicture = viewModel::discardPhoto,
+                        onSaveSignature = viewModel::saveSignature,
+                        onSaveStampImage = viewModel::saveStampImage,
+                        onSaveStampDesign = viewModel::saveStampDesign,
+                        onDeleteSignature = viewModel::deleteSignature,
+                        onDeleteStamp = viewModel::deleteStamp,
+                        onProblem = { scope.launch { snackbars.showSnackbar(it) } },
+                    )
+                    else -> HistoryScreen(
+                        state = state,
+                        onRevokeKey = viewModel::revokeKey,
+                        onWithdrawRecord = viewModel::withdrawRecord,
+                        onSignOut = viewModel::signOut,
+                        onErase = viewModel::eraseProfile,
+                    )
                 }
             }
         }

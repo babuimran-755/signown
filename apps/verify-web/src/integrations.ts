@@ -1,6 +1,6 @@
 /**
- * Lazy loaders for Cloudflare Turnstile and Google Identity Services (GIS).
- * Scripts are only injected when the corresponding site/client key is configured,
+ * Lazy loaders for Cloudflare Turnstile and Clerk.
+ * Scripts are only injected when the corresponding site/publishable key is configured,
  * keeping initial page loads ultra-fast and avoiding external requests in local dev.
  */
 
@@ -18,34 +18,27 @@ interface TurnstileApi {
   reset: (widgetId?: string) => void;
 }
 
-interface GoogleAccountsId {
-  initialize: (config: {
-    client_id: string;
-    callback: (response: { credential: string }) => void;
-    auto_select?: boolean;
-  }) => void;
-  renderButton: (
-    parent: HTMLElement,
-    options: {
-      theme?: "outline" | "filled_blue" | "filled_black";
-      size?: "large" | "medium" | "small";
-      text?: "signin_with" | "continue_with";
-      shape?: "rectangular" | "pill";
-      width?: number;
-    },
-  ) => void;
+/** The small part of ClerkJS this page uses. */
+export interface ClerkClient {
+  load: () => Promise<void>;
+  session: { getToken: () => Promise<string | null> } | null | undefined;
+  redirectToSignIn: (options: {
+    signInFallbackRedirectUrl: string;
+    signUpFallbackRedirectUrl: string;
+  }) => Promise<unknown>;
+  signOut: () => Promise<void>;
 }
 
 declare global {
   interface Window {
     turnstile?: TurnstileApi;
-    google?: { accounts?: { id?: GoogleAccountsId } };
+    Clerk?: ClerkClient;
   }
 }
 
 const scriptPromises = new Map<string, Promise<void>>();
 
-function loadScriptOnce(src: string): Promise<void> {
+function loadScriptOnce(src: string, attributes: Record<string, string> = {}): Promise<void> {
   const existing = scriptPromises.get(src);
   if (existing) return existing;
 
@@ -54,6 +47,7 @@ function loadScriptOnce(src: string): Promise<void> {
     script.src = src;
     script.async = true;
     script.defer = true;
+    for (const [name, value] of Object.entries(attributes)) script.setAttribute(name, value);
     script.onload = () => resolve();
     script.onerror = () => {
       scriptPromises.delete(src);
@@ -92,35 +86,27 @@ export async function obtainTurnstileToken(
   });
 }
 
+let clerkPromise: Promise<ClerkClient> | null = null;
+
 /**
- * Renders Google's Sign-In button inside `container` and invokes `onCredential`
- * with the Google ID token JWT. Returns `false` if no Google Client ID is configured.
+ * Loads ClerkJS from the instance's own Frontend API host, which is encoded in the publishable
+ * key. Returns null when no key is configured.
  */
-export async function renderGoogleSignInButton(
-  container: HTMLElement,
-  clientId: string | undefined,
-  onCredential: (idToken: string) => void,
-): Promise<boolean> {
-  if (!clientId) return false;
-
-  await loadScriptOnce("https://accounts.google.com/gsi/client");
-  const gsi = window.google?.accounts?.id;
-  if (!gsi) {
-    throw new Error("Google Identity Services failed to load.");
-  }
-
-  container.innerHTML = "";
-  gsi.initialize({
-    client_id: clientId,
-    callback: (response) => {
-      if (response.credential) onCredential(response.credential);
-    },
+export function loadClerk(publishableKey: string | undefined): Promise<ClerkClient> | null {
+  if (!publishableKey) return null;
+  clerkPromise ??= (async () => {
+    const host = atob(publishableKey.split("_")[2] ?? "").replace(/\$$/, "");
+    if (!/^[a-z0-9.-]+$/i.test(host)) throw new Error("VITE_CLERK_PUBLISHABLE_KEY is not valid.");
+    await loadScriptOnce(`https://${host}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`, {
+      crossorigin: "anonymous",
+      "data-clerk-publishable-key": publishableKey,
+    });
+    if (!window.Clerk) throw new Error("Clerk failed to load.");
+    await window.Clerk.load();
+    return window.Clerk;
+  })().catch((err: unknown) => {
+    clerkPromise = null;
+    throw err;
   });
-  gsi.renderButton(container, {
-    theme: "outline",
-    size: "large",
-    text: "continue_with",
-    shape: "rectangular",
-  });
-  return true;
+  return clerkPromise;
 }

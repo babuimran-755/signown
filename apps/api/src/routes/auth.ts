@@ -1,11 +1,17 @@
 import {
+  ClerkAuthRequestSchema,
   formatPublicSigner,
-  GoogleAuthRequestSchema,
   UpdateMeRequestSchema,
 } from "@signown/shared";
 import { Hono } from "hono";
+import {
+  clerkAuthTime,
+  clerkIssuerFromPublishableKey,
+  fetchClerkProfile,
+  verifyClerkSessionToken,
+  type ClerkSessionClaims,
+} from "../lib/clerk.ts";
 import { apiError } from "../lib/errors.ts";
-import { verifyGoogleIdToken } from "../lib/google-jwks.ts";
 import { generateUuid } from "../lib/ids.ts";
 import { signSessionJwt } from "../lib/jwt.ts";
 import { requireAuth } from "../middleware/auth.ts";
@@ -15,7 +21,7 @@ export const authRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>()
 
 interface UserRow {
   id: string;
-  google_sub: string;
+  clerk_user_id: string;
   email: string;
   email_verified: number;
   display_name: string;
@@ -43,28 +49,48 @@ function serializeUser(row: UserRow) {
   };
 }
 
-authRoutes.post("/auth/google", async (c) => {
-  const parsed = GoogleAuthRequestSchema.safeParse(await c.req.json().catch(() => null));
+authRoutes.post("/auth/clerk", async (c) => {
+  const parsed = ClerkAuthRequestSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
-    return apiError(c, 400, "INVALID_REQUEST", "Provide a valid Google id_token.");
+    return apiError(c, 400, "INVALID_REQUEST", "Provide a valid Clerk session_token.");
   }
 
-  const allowedClientIds = c.env.GOOGLE_CLIENT_IDS.split(",")
+  const issuer = clerkIssuerFromPublishableKey(c.env.CLERK_PUBLISHABLE_KEY ?? "");
+  if (!issuer || !c.env.CLERK_SECRET_KEY) {
+    return apiError(c, 500, "MISCONFIGURED", "Clerk keys are not configured.");
+  }
+
+  const authorizedParties = (c.env.ALLOWED_ORIGINS ?? "")
+    .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
 
-  if (allowedClientIds.length === 0) {
-    return apiError(c, 500, "MISCONFIGURED", "GOOGLE_CLIENT_IDS is not configured.");
+  let claims: ClerkSessionClaims | null;
+  try {
+    claims = await verifyClerkSessionToken(parsed.data.session_token, issuer, authorizedParties);
+  } catch (err) {
+    console.error("Clerk key lookup failed:", err);
+    return apiError(c, 503, "CLERK_UNAVAILABLE", "Sign-in is temporarily unavailable. Try again.");
+  }
+  if (!claims) {
+    return apiError(c, 401, "INVALID_CLERK_TOKEN", "Clerk session verification failed.");
   }
 
-  const claims = await verifyGoogleIdToken(parsed.data.id_token, allowedClientIds);
-  if (!claims) {
-    return apiError(c, 401, "INVALID_GOOGLE_TOKEN", "Google ID token verification failed.");
+  const lookup = await fetchClerkProfile(c.env.CLERK_SECRET_KEY, claims.sub);
+  if (!lookup.ok) {
+    switch (lookup.reason) {
+      case "NO_VERIFIED_EMAIL":
+        return apiError(c, 403, "EMAIL_REQUIRED", "Verify an email address on your account first.");
+      case "ACCOUNT_BLOCKED":
+        return apiError(c, 403, "ACCOUNT_BLOCKED", "This account is blocked.");
+      case "UNAVAILABLE":
+        return apiError(c, 503, "CLERK_UNAVAILABLE", "Sign-in is temporarily unavailable. Try again.");
+    }
   }
+  const { email, displayName } = lookup.profile;
 
   const nowMs = Date.now();
-  const displayName = claims.name?.trim() || claims.email.split("@")[0];
-  const existing = await c.env.DB.prepare("SELECT * FROM users WHERE google_sub = ?1")
+  const existing = await c.env.DB.prepare("SELECT * FROM users WHERE clerk_user_id = ?1")
     .bind(claims.sub)
     .first<UserRow>();
 
@@ -73,11 +99,11 @@ authRoutes.post("/auth/google", async (c) => {
     await c.env.DB.prepare(
       "UPDATE users SET email = ?1, email_verified = 1, display_name = ?2, updated_at = ?3 WHERE id = ?4",
     )
-      .bind(claims.email.toLowerCase(), displayName, nowMs, existing.id)
+      .bind(email, displayName, nowMs, existing.id)
       .run();
     user = {
       ...existing,
-      email: claims.email.toLowerCase(),
+      email,
       display_name: displayName,
       updated_at: nowMs,
     };
@@ -86,9 +112,9 @@ authRoutes.post("/auth/google", async (c) => {
     const country = (c.req.raw.cf as { country?: string } | undefined)?.country ?? null;
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO users (id, google_sub, email, email_verified, display_name, session_version, created_at, updated_at)
+        `INSERT INTO users (id, clerk_user_id, email, email_verified, display_name, session_version, created_at, updated_at)
          VALUES (?1, ?2, ?3, 1, ?4, 1, ?5, ?5)`,
-      ).bind(userId, claims.sub, claims.email.toLowerCase(), displayName, nowMs),
+      ).bind(userId, claims.sub, email, displayName, nowMs),
       c.env.DB.prepare(
         `INSERT INTO audit_log (user_id, event_type, target_id, ip_country, created_at)
          VALUES (?1, 'USER_CREATED', ?1, ?2, ?3)`,
@@ -96,8 +122,8 @@ authRoutes.post("/auth/google", async (c) => {
     ]);
     user = {
       id: userId,
-      google_sub: claims.sub,
-      email: claims.email.toLowerCase(),
+      clerk_user_id: claims.sub,
+      email,
       email_verified: 1,
       display_name: displayName,
       public_label: null,
@@ -108,11 +134,10 @@ authRoutes.post("/auth/google", async (c) => {
     };
   }
 
-  const authTime = claims.auth_time ?? claims.iat ?? Math.floor(nowMs / 1000);
   const { token, expiresAtMs } = await signSessionJwt(c.env.JWT_SECRET, {
     sub: user.id,
     sv: user.session_version,
-    auth_time: authTime,
+    auth_time: clerkAuthTime(claims),
   });
 
   return c.json({

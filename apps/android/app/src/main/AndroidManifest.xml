@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.CAMERA" />
+    <!--
+      No CAMERA permission on purpose: the scanner and camera apps take the picture for us. Declaring
+      it without requesting it would make the system camera intent throw a SecurityException.
+    -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Disable cloud backup so encrypted signature images and keys never leave the device. -->
     <application
+        android:name=".SignOwnApplication"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

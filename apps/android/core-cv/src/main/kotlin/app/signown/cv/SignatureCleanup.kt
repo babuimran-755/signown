@@ -18,6 +18,21 @@ object SignatureCleanup {
         val inkTintRgb: Int? = null,
     )
 
+    const val DEFAULT_STRENGTH = 0.5f
+
+    /**
+     * [strength] 0..1: higher keeps fainter ink but also more paper texture. The default matches
+     * [CleanupConfig]'s own thresholds.
+     */
+    fun configFor(strength: Float, inkTintRgb: Int?): CleanupConfig {
+        val shift = (strength.coerceIn(0f, 1f) - DEFAULT_STRENGTH) * 0.2f
+        return CleanupConfig(
+            inkFloor = 0.62f + shift,
+            paperCeiling = 0.88f + shift,
+            inkTintRgb = inkTintRgb,
+        )
+    }
+
     /**
      * Converts a single pixel normalized against its local blurred paper background luminance
      * into an ARGB pixel with smooth transparency.

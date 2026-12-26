@@ -28,8 +28,8 @@ export const Base64UrlSchema = z
   .min(1)
   .regex(/^[A-Za-z0-9_-]+$/, "Must be unpadded base64url");
 
-export const GoogleAuthRequestSchema = z.object({
-  id_token: z.string().min(20),
+export const ClerkAuthRequestSchema = z.object({
+  session_token: z.string().min(20).max(8192),
 });
 
 export const UpdateMeRequestSchema = z.object({

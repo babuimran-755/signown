@@ -6,34 +6,70 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.util.Base64
+import java.security.GeneralSecurityException
 import java.security.KeyFactory
-import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import javax.security.auth.x500.X500Principal
 
 enum class HardwareLevel { STRONGBOX, TEE, SOFTWARE, UNKNOWN }
 
+/** How the owner proves it is them before each signature. Fixed when the key is created. */
+enum class AuthorizationMethod {
+    /** Fingerprint or other strong biometric only. */
+    BIOMETRIC,
+
+    /** Strong biometric, or the phone's PIN, pattern or password. Needs Android 11. */
+    BIOMETRIC_OR_SCREEN_LOCK,
+    ;
+
+    val isSupported: Boolean
+        get() = this == BIOMETRIC || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+}
+
 /**
  * Manages the device-bound ECDSA P-256 signing key in Android Keystore.
- * Private keys never leave hardware and require fresh strong biometric auth per signing use.
+ * Private keys never leave hardware and require fresh owner authentication per signing use.
  */
-class SignOwnKeystore(
-    private val keyAlias: String = "signown_signing_key_v1",
-) {
+class SignOwnKeystore(scope: String) {
+    private val keyAlias = "signown_signing_key_$scope"
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    fun generateSigningKey(): Pair<KeyPair, HardwareLevel> {
+    fun hasKey(): Boolean = keyStore.containsAlias(keyAlias)
+
+    fun deleteKey() = keyStore.deleteEntry(keyAlias)
+
+    /** Creates (or replaces) the signing key. [ownerName] becomes the certificate's common name. */
+    fun generateSigningKey(ownerName: String, method: AuthorizationMethod) {
+        require(method.isSupported) { "This phone needs Android 11 or newer to sign with a screen lock." }
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
-        return try {
-            generator.initialize(buildSpec(useStrongBox = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P))
-            generator.generateKeyPair() to inspectHardwareLevel()
-        } catch (_: StrongBoxUnavailableException) {
-            generator.initialize(buildSpec(useStrongBox = false))
-            generator.generateKeyPair() to inspectHardwareLevel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                generator.initialize(buildSpec(ownerName, method, useStrongBox = true))
+                generator.generateKeyPair()
+                return
+            } catch (_: StrongBoxUnavailableException) {
+                // No dedicated security chip: use the TEE below.
+            }
+        }
+        generator.initialize(buildSpec(ownerName, method, useStrongBox = false))
+        generator.generateKeyPair()
+    }
+
+    /** Read from the key itself, so the prompt always offers exactly what the key accepts. */
+    fun authorizationMethod(): AuthorizationMethod {
+        val info = keyInfo()
+        val acceptsScreenLock = info != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            (info.userAuthenticationType and KeyProperties.AUTH_DEVICE_CREDENTIAL) != 0
+        return if (acceptsScreenLock) {
+            AuthorizationMethod.BIOMETRIC_OR_SCREEN_LOCK
+        } else {
+            AuthorizationMethod.BIOMETRIC
         }
     }
 
@@ -62,7 +98,7 @@ class SignOwnKeystore(
 
     /**
      * Returns a Signature object ready to wrap inside BiometricPrompt.CryptoObject.
-     * After biometric success, pass cryptoObject.signature to finalizeSignatureDer() or finalizeSignatureBase64Url().
+     * After biometric success, pass cryptoObject.signature to finalizeSignatureDer().
      */
     fun initSignatureForBiometric(): Signature {
         val privateKey = keyStore.getKey(keyAlias, null) as? PrivateKey ?: error("Signing key missing")
@@ -75,12 +111,6 @@ class SignOwnKeystore(
     fun finalizeSignatureDer(signature: Signature, bytesToSign: ByteArray): ByteArray {
         signature.update(bytesToSign)
         return signature.sign()
-    }
-
-    fun finalizeSignatureBase64Url(signature: Signature, canonicalMessage: String): String {
-        val derBytes = finalizeSignatureDer(signature, canonicalMessage.toByteArray(Charsets.UTF_8))
-        val p1363 = DerToP1363.convert(derBytes)
-        return Base64.encodeToString(p1363, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
 
     fun buildKeyRegistrationMessage(
@@ -111,15 +141,25 @@ class SignOwnKeystore(
         expiresAtMs.toString(),
     ).joinToString("|")
 
-    private fun buildSpec(useStrongBox: Boolean): KeyGenParameterSpec {
+    private fun buildSpec(
+        ownerName: String,
+        method: AuthorizationMethod,
+        useStrongBox: Boolean,
+    ): KeyGenParameterSpec {
         val builder = KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
+            .setCertificateSubject(X500Principal(signerDistinguishedName(ownerName)))
             .setUserAuthenticationRequired(true)
             .setInvalidatedByBiometricEnrollment(true)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+            val types = when (method) {
+                AuthorizationMethod.BIOMETRIC -> KeyProperties.AUTH_BIOMETRIC_STRONG
+                AuthorizationMethod.BIOMETRIC_OR_SCREEN_LOCK ->
+                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+            }
+            builder.setUserAuthenticationParameters(0, types)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && useStrongBox) {
             builder.setIsStrongBoxBacked(true)
@@ -127,25 +167,27 @@ class SignOwnKeystore(
         return builder.build()
     }
 
-    private fun inspectHardwareLevel(): HardwareLevel {
-        return try {
-            val key = keyStore.getKey(keyAlias, null) as? PrivateKey ?: return HardwareLevel.UNKNOWN
-            val factory = KeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
-            val info = factory.getKeySpec(key, KeyInfo::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                when (info.securityLevel) {
-                    KeyProperties.SECURITY_LEVEL_STRONGBOX -> HardwareLevel.STRONGBOX
-                    KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> HardwareLevel.TEE
-                    KeyProperties.SECURITY_LEVEL_SOFTWARE -> HardwareLevel.SOFTWARE
-                    else -> HardwareLevel.UNKNOWN
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                if (info.isInsideSecureHardware) HardwareLevel.TEE else HardwareLevel.SOFTWARE
+    fun hardwareLevel(): HardwareLevel {
+        val info = keyInfo() ?: return HardwareLevel.UNKNOWN
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            when (info.securityLevel) {
+                KeyProperties.SECURITY_LEVEL_STRONGBOX -> HardwareLevel.STRONGBOX
+                KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> HardwareLevel.TEE
+                KeyProperties.SECURITY_LEVEL_SOFTWARE -> HardwareLevel.SOFTWARE
+                else -> HardwareLevel.UNKNOWN
             }
-        } catch (_: Exception) {
-            HardwareLevel.UNKNOWN
+        } else {
+            @Suppress("DEPRECATION")
+            if (info.isInsideSecureHardware) HardwareLevel.TEE else HardwareLevel.SOFTWARE
         }
+    }
+
+    private fun keyInfo(): KeyInfo? = try {
+        (keyStore.getKey(keyAlias, null) as? PrivateKey)?.let { key ->
+            KeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE).getKeySpec(key, KeyInfo::class.java)
+        }
+    } catch (_: GeneralSecurityException) {
+        null
     }
 
     companion object {

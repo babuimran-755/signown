@@ -16,15 +16,20 @@ data class NormalizedPlacement(
     val height: Float,
 )
 
-data class EmbedRequest(
+/** A transparent PNG (signature, stamp or approval text) and where to draw it. */
+class PlacedImage(val png: ByteArray, val placement: NormalizedPlacement)
+
+/** QR code linking to the public record. Only used when a verification server is configured. */
+class QrStamp(val verifyUrl: String, val placement: NormalizedPlacement)
+
+class EmbedRequest(
     val sourcePdf: File,
     val outputPdf: File,
-    val signaturePng: ByteArray,
-    val signaturePlacement: NormalizedPlacement,
-    val verifyUrl: String,
-    val qrPlacement: NormalizedPlacement,
-    /** Set true in Phase 3b when embedding an internal CMS/PAdES /Type /Sig dictionary. */
-    val embedCmsSignature: Boolean = false,
+    /** Drawn in order, so later images appear on top. */
+    val images: List<PlacedImage>,
+    val qr: QrStamp?,
+    /** Stored in the embedded digital signature and shown by PDF readers. */
+    val reason: String,
 )
 
 data class EmbedResult(

@@ -5,18 +5,31 @@ plugins {
 
 android {
     namespace = "app.signown.pdf"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 26
+    }
+
+    // Robolectric tests need the PDF font tables that pdfbox-android ships as assets.
+    testOptions.unitTests.isIncludeAndroidResources = true
+    // Robolectric downloads its Android images itself; use the same mirror as settings.gradle.kts.
+    testOptions.unitTests.all {
+        it.systemProperty(
+            "robolectric.dependency.repo.url",
+            "https://maven-central.storage-download.googleapis.com/maven2",
+        )
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -27,4 +40,8 @@ dependencies {
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.72")
     implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16") {
+        // Its newer BouncyCastle clashes with the version pdfbox-android needs.
+        exclude(group = "org.bouncycastle")
+    }
 }
