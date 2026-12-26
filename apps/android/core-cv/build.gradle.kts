@@ -12,6 +12,13 @@ android {
     }
 
     testOptions.unitTests.isIncludeAndroidResources = true
+    // Robolectric downloads its Android images itself; use the same mirror as settings.gradle.kts.
+    testOptions.unitTests.all {
+        it.systemProperty(
+            "robolectric.dependency.repo.url",
+            "https://maven-central.storage-download.googleapis.com/maven2",
+        )
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
