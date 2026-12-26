@@ -62,6 +62,10 @@ object EnvelopeCipher {
         val wrapped = input.take(input.take(1)[0].toInt() and 0xFF)
         val iv = input.take(DATA_IV_BYTES)
         val body = input.take(input.remaining())
+        // Some providers fail with an unchecked exception when even the tag is incomplete.
+        if (wrapped.size < TAG_BITS / 8 || body.size < TAG_BITS / 8) {
+            throw GeneralSecurityException("Vault data is truncated")
+        }
 
         val dataKey = Cipher.getInstance(TRANSFORMATION).run {
             init(Cipher.DECRYPT_MODE, wrappingKey, GCMParameterSpec(TAG_BITS, wrapIv))
