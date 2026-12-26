@@ -2,7 +2,8 @@ export interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
   JWT_SECRET: string;
-  GOOGLE_CLIENT_IDS: string; // comma-separated OAuth client IDs
+  CLERK_PUBLISHABLE_KEY: string; // pk_test_... / pk_live_... (public; also identifies the token issuer)
+  CLERK_SECRET_KEY: string; // sk_... (Worker secret; used only to read the signed-in user's name + email)
   VERIFY_BASE_URL: string;
   TURNSTILE_ENABLED?: string;
   TURNSTILE_SECRET_KEY?: string;
@@ -12,7 +13,7 @@ export interface Env {
 export interface AuthContext {
   userId: string;
   sessionVersion: number;
-  authTime: number; // epoch seconds of Google authentication
+  authTime: number; // epoch seconds at which the user last signed in
   tokenIssuedAt: number; // epoch seconds
 }
 

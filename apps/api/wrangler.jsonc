@@ -19,7 +19,7 @@
   ],
   "vars": {
     "VERIFY_BASE_URL": "https://verify.signown.app",
-    "GOOGLE_CLIENT_IDS": "REPLACE_WITH_ANDROID_AND_WEB_OAUTH_CLIENT_IDS",
+    "CLERK_PUBLISHABLE_KEY": "REPLACE_WITH_YOUR_CLERK_PUBLISHABLE_KEY",
     "TURNSTILE_ENABLED": "true",
     "ALLOWED_ORIGINS": "https://verify.signown.app,http://localhost:5173"
   },

@@ -1,73 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { buildKeyRegistrationMessage, buildSigningRecordMessage, type VerifyResponse } from "@signown/shared";
 import worker from "../src/index.ts";
 import { base64UrlEncode } from "../src/lib/ids.ts";
 import { signSessionJwt } from "../src/lib/jwt.ts";
 import { sha256Hex } from "../src/lib/webcrypto.ts";
 import type { Env } from "../src/types.ts";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const MIGRATION_SQL = readFileSync(join(__dirname, "../migrations/0001_init.sql"), "utf8");
-
-/** Minimal in-memory D1 adapter backed by real SQLite + our actual 0001_init.sql migration. */
-function createTestD1(): D1Database {
-  const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec(MIGRATION_SQL);
-
-  const normalizeArgs = (args: unknown[]) =>
-    args.map((v) => (v === undefined ? null : (v as string | number | null | Uint8Array)));
-
-  // D1 supports ?1, ?2 positional params; SQLite supports them natively.
-  const makePrepared = (sql: string, bound: unknown[] = []) => {
-    const stmtObj = {
-      bind(...params: unknown[]) {
-        return makePrepared(sql, normalizeArgs(params));
-      },
-      async first<T = unknown>() {
-        const row = sqlite.prepare(sql).get(...bound) as T | undefined;
-        return row ?? null;
-      },
-      async all<T = unknown>() {
-        const results = sqlite.prepare(sql).all(...bound) as T[];
-        return { results, success: true, meta: {} };
-      },
-      async run() {
-        const info = sqlite.prepare(sql).run(...bound);
-        return { success: true, meta: { changes: info.changes } };
-      },
-      _execSync() {
-        sqlite.prepare(sql).run(...bound);
-      },
-    };
-    return stmtObj;
-  };
-
-  return {
-    prepare(sql: string) {
-      return makePrepared(sql) as unknown as D1PreparedStatement;
-    },
-    async batch(statements: D1PreparedStatement[]) {
-      sqlite.exec("BEGIN");
-      try {
-        const out = [];
-        for (const s of statements) {
-          (s as unknown as { _execSync: () => void })._execSync();
-          out.push({ success: true, results: [], meta: {} });
-        }
-        sqlite.exec("COMMIT");
-        return out as unknown as D1Result[];
-      } catch (err) {
-        sqlite.exec("ROLLBACK");
-        throw err;
-      }
-    },
-  } as unknown as D1Database;
-}
+import { createTestD1 } from "./d1-shim.ts";
 
 function p1363ToDer(p1363: Uint8Array): Uint8Array {
   const encodeInt = (part: Uint8Array): Uint8Array => {
@@ -112,7 +51,8 @@ test("end-to-end signing, idempotency, privacy masking, revocation, withdrawal &
   const env: Env = {
     DB: db,
     JWT_SECRET: "integration-test-secret-0123456789abcdef",
-    GOOGLE_CLIENT_IDS: "test-client-id.apps.googleusercontent.com",
+    CLERK_PUBLISHABLE_KEY: "pk_test_unused",
+    CLERK_SECRET_KEY: "sk_test_unused",
     VERIFY_BASE_URL: "https://verify.signown.app",
     TURNSTILE_ENABLED: "false",
   };
@@ -124,13 +64,13 @@ test("end-to-end signing, idempotency, privacy masking, revocation, withdrawal &
   const health = await req("/v1/health");
   assert.equal(health.status, 200);
 
-  // Seed user directly (Google RS256 JWKS verification is tested separately via live Google certs)
+  // Seed user directly (the Clerk session exchange is covered in clerk.test.ts)
   const nowMs = Date.now();
   const userId = "user-uuid-0001";
   await db
     .prepare(
-      `INSERT INTO users (id, google_sub, email, email_verified, display_name, session_version, created_at, updated_at)
-       VALUES (?1, 'gsub_1', 'muhammad.imran@gmail.com', 1, 'Muhammad Imran', 1, ?2, ?2)`,
+      `INSERT INTO users (id, clerk_user_id, email, email_verified, display_name, session_version, created_at, updated_at)
+       VALUES (?1, 'user_1', 'muhammad.imran@gmail.com', 1, 'Muhammad Imran', 1, ?2, ?2)`,
     )
     .bind(userId, nowMs)
     .run();

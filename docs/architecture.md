@@ -7,6 +7,26 @@
 
 ---
 
+## 0. Current Implementation (read first)
+
+The rest of this document is the original plan, updated for Clerk. Where it differs from this section, this section describes the code.
+
+| Area | What is built |
+|---|---|
+| **Profiles** | *Phone only* (a typed name, no network) or *Clerk account*. Keys and vault files are separate per profile. A phone-only profile is found again by typing the same name, so it separates people but does not protect them from each other. |
+| **Server** | Optional. Used only by Clerk profiles when `SIGNOWN_API_BASE_URL` is set. Without it a PDF has no QR record and is always sealed with the embedded CMS signature. |
+| **Clerk** | The Worker verifies the RS256 session token against the issuer's JWKS, reads name and email from Clerk's API, then issues its own 1-hour token. The token's factor age (`fva`) feeds the 15-minute freshness rule for revoking and withdrawing. |
+| **Capture** | ML Kit document scanner, with the camera app as fallback, a chosen picture, or drawing; then crop, ink colour and strength. The one-time code in 7.5 is not used: nothing checked it. |
+| **Vault** | Each item is encrypted with its own random AES-256-GCM key, wrapped by a non-exportable StrongBox or TEE key. Profile and item name are authenticated, so files cannot be swapped. Reading does not ask for a fingerprint; signing does. There is no backup. |
+| **Stamps** | Designed (stored as text, drawn with today's date) or scanned. They are self-declared. |
+| **Authorization** | The signing key accepts *fingerprint only* or, on Android 11+, *fingerprint or screen lock*. This is fixed when the key is created. Screen lock is weaker: anyone who knows the PIN can sign. The approval wording is drawn on the page and stored as the CMS signing reason. |
+| **Placement** | Labels in the PDF's own text are ranked, then free areas are tried. Scanned PDFs have no text, so they get a free area or manual placement. Everything can be dragged and resized. |
+| **Prompts** | One per signature: one for the embedded signature and one for the QR record when both are used. |
+
+Adding marks to an already signed PDF breaks the earlier signature; the app warns first.
+
+---
+
 ## 1. Product Promise & Honest Trust Model
 
 A photo of a signature proves nothing on its own because anyone can copy the image. SignOwn separates **appearance** from **proof**:
@@ -15,8 +35,8 @@ A photo of a signature proves nothing on its own because anyone can copy the ima
 |---|---|---|---|
 | **Paper signature + one-time code photo** | Visual capture UX | Local freshness friction against reusing an old screenshot (optional on-device OCR check) | Legal identity, liveness against a camera pointed at a screen, or server-side proof (server never sees the photo) |
 | **Encrypted transparent PNG** | Visible stamp placed on the PDF | Stored encrypted on-device so other apps cannot read the image | Integrity of the PDF once placed |
-| **Hardware-backed ECDSA P-256 signature** | Signs the PDF / ledger challenge after biometric confirmation | Possession of the registered device private key + exact byte integrity | That the signer is legally who their Google profile name claims |
-| **Cloudflare D1 Ledger + QR Verification** | Records `final_sha256`, `key_id`, `user_id`, timestamps & revocation | That the exact file bytes were registered by that Google account at a given time, and whether that key has since been revoked | Accreditation as a Qualified Electronic Signature (eIDAS QES), AATL trust in Acrobat, or legally notarized identity |
+| **Hardware-backed ECDSA P-256 signature** | Signs the PDF / ledger challenge after biometric confirmation | Possession of the registered device private key + exact byte integrity | That the signer is legally who their profile name claims |
+| **Cloudflare D1 Ledger + QR Verification** | Records `final_sha256`, `key_id`, `user_id`, timestamps & revocation | That the exact file bytes were registered by that SignOwn account at a given time, and whether that key has since been revoked | Accreditation as a Qualified Electronic Signature (eIDAS QES), AATL trust in Acrobat, or legally notarized identity |
 
 > [!IMPORTANT]
 > Make this trust boundary explicit in both the app onboarding and the web verification page: **"Verified match"** means *this exact file matches the record submitted by this SignOwn account's registered device key* — not a government-certified identity check.
@@ -60,10 +80,10 @@ flowchart TD
         SCAN --> WEB --> HASH
     end
 
-    GOOGLE["Google Identity (ID Token / JWKS)"]
+    CLERK["Clerk (session token / JWKS / user API)"]
 
     Phone -- "HTTPS: Sign-In, Keys, Challenge, Hash + Sig" --> API
-    API -- "Cached JWKS verify" --> GOOGLE
+    API -- "Cached JWKS verify, name + email" --> CLERK
     Browser -- "Fetch static SPA (unmetered)" --> STATIC
     Browser -- "GET /v1/verify/:recordId + Turnstile token" --> API
 ```
@@ -103,7 +123,7 @@ Before locking the design, these **six subtle traps** are resolved in this plan:
 5. **Revocation Timing Semantics:** When a phone is lost and its key is revoked today, documents legitimately signed *last month* must **not** falsely read "forged." Compare `signing_records.signed_at` against `device_keys.revoked_at`:
    - Signed **before** revocation → **Amber warning**: *"Hash matches. Note: signing key was revoked later on `<date>`."*
    - Attempting to submit a **new** record with a revoked key → **HTTP 403 `KEY_REVOKED`** (blocked at commit time).
-6. **Stateless Session Token Exchange (Fast Edge Auth):** Instead of parsing and verifying large Google RS256 ID tokens + fetching Google JWKS on every API call, exchange the Google ID token *once* at `POST /v1/auth/google` for a short-lived SignOwn JWT (`HS256`, 1-hour expiry, verified in <0.1 ms with native WebCrypto and a Worker secret). Include `session_version` in `users` to invalidate all sessions instantly if a Google account is compromised.
+6. **Stateless Session Token Exchange (Fast Edge Auth):** Instead of parsing and verifying Clerk RS256 session tokens on every API call, exchange the Clerk token *once* at `POST /v1/auth/clerk` for a short-lived SignOwn JWT (`HS256`, 1-hour expiry, verified in <0.1 ms with native WebCrypto and a Worker secret). Include `session_version` in `users` to invalidate all sessions instantly if a SignOwn account is compromised.
 
 ---
 
@@ -119,10 +139,10 @@ sequenceDiagram
     participant B as Recipient Browser
 
     Note over U,DB: One-Time Enrollment (Fresh Device Key)
-    U->>A: Sign in with Google (Credential Manager)
-    A->>W: POST /v1/auth/google {id_token}
-    W->>W: Verify Google ID token (cached JWKS)
-    W->>DB: Upsert user (by Google sub)
+    U->>A: Sign in on Clerk's hosted page
+    A->>W: POST /v1/auth/clerk {session_token}
+    W->>W: Verify Clerk session token (cached JWKS)
+    W->>DB: Upsert user (by Clerk user ID)
     W-->>A: {access_token (1h HS256 JWT), user}
     A->>W: POST /v1/keys/challenge
     W-->>A: {reg_nonce, expires_at}
@@ -169,16 +189,16 @@ Design rules:
 - Explicit covering indexes minimize D1 `rows_read`.
 
 ```sql
--- Migration 0001_init.sql
+-- 0001_init.sql with 0002_clerk_identity.sql applied
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE users (
   id                TEXT PRIMARY KEY,              -- internal UUIDv4
-  google_sub        TEXT NOT NULL UNIQUE,          -- immutable Google subject ID (never key by email)
+  clerk_user_id     TEXT NOT NULL UNIQUE,          -- immutable Clerk user ID (never key by email)
   email             TEXT NOT NULL,
   email_verified    INTEGER NOT NULL CHECK (email_verified IN (0, 1)),
   display_name      TEXT NOT NULL,                 -- shown on verification page
-  public_label      TEXT,                          -- optional privacy-safe label (e.g. "M. Imran · Verified Google")
+  public_label      TEXT,                          -- optional privacy-safe label (e.g. "M. Imran · Science Dept")
   show_masked_email INTEGER NOT NULL DEFAULT 1 CHECK (show_masked_email IN (0, 1)),
   session_version   INTEGER NOT NULL DEFAULT 1,    -- increment to revoke all JWTs globally
   created_at        INTEGER NOT NULL,
@@ -284,7 +304,7 @@ Base URL: `https://api.signown.app/v1` (or same-origin `/v1/*` on `verify.signow
 | Method | Path | Auth | Rate Limit | Purpose |
 |---|---|---|---|---|
 | `GET` | `/v1/health` | Public | None | Liveness probe (`{ ok: true, time }`) |
-| `POST` | `/v1/auth/google` | Google ID Token | 10 / 60s / IP | Verify Google token, upsert user, issue 1h SignOwn HS256 JWT |
+| `POST` | `/v1/auth/clerk` | Clerk session token | 10 / 60s / IP | Verify Clerk token, upsert user, issue 1h SignOwn HS256 JWT |
 | `POST` | `/v1/auth/logout-all` | Bearer JWT | 5 / 60s / user | Increment `session_version` to invalidate all sessions |
 | `GET` | `/v1/me` | Bearer JWT | 30 / 60s / user | Current profile, privacy settings (`show_masked_email`, `public_label`) |
 | `PATCH` | `/v1/me` | Bearer JWT | 10 / 60s / user | Update `public_label` / `show_masked_email` |
@@ -370,7 +390,7 @@ Base URL: `https://api.signown.app/v1` (or same-origin `/v1/*` on `verify.signow
     "revoked_at": null,
     "revoked_before_signing": false
   },
-  "trust_notice": "Matches record registered by this Google account's device key. Not an accredited CA or government identity certificate."
+  "trust_notice": "Matches record registered by this SignOwn account's device key. Not an accredited CA or government identity certificate."
 }
 ```
 *Caching:* Set `Cache-Control: public, max-age=30, stale-while-revalidate=30` so bursts of verification scans stay fast while key revocations propagate within 30 seconds.
@@ -450,13 +470,13 @@ Hosted as a lightweight static SPA (Vite + TypeScript + Preact/Vanilla — tiny 
 |---|---|---|
 | **Copied signature image pasted on fake PDF** | Image alone has no D1 record or valid ECDSA signature; verifier checks `final_sha256` against ledger | Recipient must actually scan the QR and select the PDF to detect forgery |
 | **1-byte edit / re-save / annotation added after signing** | SHA-256 avalanche invalidates hash immediately → Red `MISMATCH_TAMPERED` | Even benign viewers that "re-save/optimize" PDFs break the hash — educate users to share the original file |
-| **Stolen unlocked phone** | Signing requires `AUTH_BIOMETRIC_STRONG` per use (`CryptoObject`); adding a new fingerprint invalidates the key | Attacker could still trigger revocation? No — revocation requires fresh Google re-auth |
+| **Stolen unlocked phone** | Signing requires `AUTH_BIOMETRIC_STRONG` per use (`CryptoObject`); adding a new fingerprint invalidates the key | Attacker could still trigger revocation? No — revocation requires fresh re-authentication |
 | **Lost / stolen phone (post-loss)** | User signs into SignOwn from another device/web & calls `POST /v1/keys/:keyId/revoke` → blocks all future signing; older docs show amber `revoked_after_signing` | Cannot retroactively stop someone who somehow signed *before* revocation |
 | **Replayed signing challenge** | CSPRNG nonce marked `used_at` atomically in D1 `batch()` + `UNIQUE` constraint on `(user_id, idempotency_key)` | None (single-use) |
 | **Swapped PDF hash on a signed challenge** | Signature covers canonical domain-separated string binding `record_id`, `nonce`, `final_sha256`, `key_id`, `expires_at` | None |
-| **Compromised Google account** | User can revoke keys and `logout-all` (`session_version` bump); fresh auth (`auth_time ≤ 15m`) required for revocation | Full Google account takeover allows attacker to register a *new* device key — mitigate by showing `key_fingerprint` & `created_at` on verify page |
+| **Compromised SignOwn account** | User can revoke keys and `logout-all` (`session_version` bump); fresh auth (`auth_time ≤ 15m`) required for revocation | Full SignOwn account takeover allows attacker to register a *new* device key — mitigate by showing `key_fingerprint` & `created_at` on verify page |
 | **Bot scraping `/v1/verify/:id` to burn D1 quota** | 80-bit random `record_id`, Turnstile token, edge `Cache-Control`, WAF + Worker rate limiting, **no D1 writes on GET** | Distributed DoS could still burn Worker requests (100k/day free cap) — Workers Paid (\$5/mo) removes hard daily cap |
-| **QR code swap (attacker puts fake QR on PDF)** | Changing QR changes PDF bytes (breaks original record hash if someone checks original ID). Attacker could register *their own* record under *their own* Google account — verify page prominently displays **signer identity & masked email** | Verifiers must check **who** signed, not just "green badge" |
+| **QR code swap (attacker puts fake QR on PDF)** | Changing QR changes PDF bytes (breaks original record hash if someone checks original ID). Attacker could register *their own* record under *their own* SignOwn account — verify page prominently displays **signer identity & masked email** | Verifiers must check **who** signed, not just "green badge" |
 
 ---
 
@@ -468,10 +488,10 @@ Keep everything in one clean monorepo so shared cryptographic vector specs and A
 signown/
 ├── apps/
 │   ├── api/                 # Cloudflare Worker (Hono + TS + D1 + Cron)
-│   │   ├── migrations/      # 0001_init.sql
+│   │   ├── migrations/      # 0001_init.sql, 0002_clerk_identity.sql
 │   │   ├── src/
 │   │   │   ├── routes/      # auth.ts, keys.ts, challenges.ts, records.ts, verify.ts
-│   │   │   ├── lib/         # google-jwks.ts, jwt.ts, webcrypto.ts, turnstile.ts, ids.ts
+│   │   │   ├── lib/         # clerk.ts, jwt.ts, webcrypto.ts, turnstile.ts, ids.ts
 │   │   │   └── index.ts
 │   │   ├── test/            # Vitest + Miniflare (includes DER/P1363 & tamper tests)
 │   │   └── wrangler.jsonc
@@ -497,7 +517,7 @@ Aligned strictly with your MVP order — **skip admin panels, microservices, and
 | Phase | Deliverables | Exit Criteria / Done When |
 |---|---|---|
 | **0. Repo & Spec** | Monorepo skeleton, `wrangler.jsonc`, `0001_init.sql`, shared canonical signing spec & cross-platform ECDSA test vectors (Android DER ↔ WebCrypto P1363) | Worker test passes verifying an Android-generated P-256 signature via `crypto.subtle` |
-| **1. Auth & Key Registration** | Google Sign-In (Credential Manager) → `POST /v1/auth/google` → HS256 JWT; Keystore EC P-256 gen + `POST /v1/keys` with PoP signature; `GET /v1/keys` | User logs in, registers StrongBox/TEE key with fingerprint, sees device key active in D1 |
+| **1. Auth & Key Registration** | Clerk sign-in → `POST /v1/auth/clerk` → HS256 JWT; Keystore EC P-256 gen + `POST /v1/keys` with PoP signature; `GET /v1/keys` | User logs in, registers StrongBox/TEE key with fingerprint, sees device key active in D1 |
 | **2. Signature Capture & Vault** | One-time code display, CameraX capture, optional ML Kit OCR check, 4-corner crop, illumination cleanup + soft alpha PNG, AES-256-GCM encrypted local vault | Paper photo turns into crisp transparent PNG saved encrypted; survives restart; excluded from cloud backup |
 | **3. PDF Signing & Ledger Commit** | PDF picker, zoomable placement canvas (signature + QR), coordinate mapper, `POST /v1/challenges`, embed visual sig + QR, biometric confirm, final SHA-256, `POST /v1/records`, idempotent retry + history screen | Signed PDF opens cleanly on desktop/mobile; D1 stores exact `final_sha256` & `signature`; editing 1 byte breaks match |
 | **4. Web Verify Page** | Static SPA on Workers Static Assets, Turnstile, `GET /v1/verify/:id`, local browser SHA-256 hashing, 5-state verdict UI | Scanning QR on a separate phone & picking the PDF shows green **MATCH**; edited PDF shows red **MISMATCH** |
@@ -521,4 +541,4 @@ Aligned strictly with your MVP order — **skip admin panels, microservices, and
 1. **Public signer privacy default:** On `GET /v1/verify/:recordId`, should the page show `display_name` + masked email (`m***@gmail.com`) by default (recommended), or full email?
 2. **Embedded PDF signature in v1:** Ship **Phase 3a (QR + hash ledger only)** first for speed, or include **Layer 2 embedded PAdES/CMS** inside the PDF from the start?
 3. **Domain & Workspace:** Do you want to scaffold the `signown/` monorepo in a new GitHub repo or inside an existing folder, and do you already have a domain (e.g., `signown.app`) on Cloudflare?
-4. **Optional Web Revocation Page:** Should a lost-phone user be able to revoke their device key from a tiny `/account` tab on the web app (via Google Sign-In) in addition to signing in on a replacement Android phone? *(Strongly recommended — a user who lost their only phone needs a browser path to revoke it!)*
+4. **Optional Web Revocation Page:** Should a lost-phone user be able to revoke their device key from a tiny `/account` tab on the web app (via Clerk) in addition to signing in on a replacement Android phone? *(Strongly recommended — a user who lost their only phone needs a browser path to revoke it!)*

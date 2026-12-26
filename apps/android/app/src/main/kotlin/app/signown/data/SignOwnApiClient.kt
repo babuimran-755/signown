@@ -19,10 +19,8 @@ data class ApiException(
 
 data class AuthResult(
     val accessToken: String,
+    val expiresAt: Long,
     val userId: String,
-    val displayName: String,
-    val publicPreviewName: String,
-    val publicPreviewEmail: String?,
 )
 
 data class KeyChallenge(val challengeId: String, val nonce: String, val expiresAt: Long)
@@ -61,7 +59,7 @@ data class HistoryRecord(
 
 /**
  * Lightweight HTTPS client talking exclusively to the hash-only SignOwn Worker API.
- * Never transmits private keys, signature PNG images, or PDF bytes.
+ * Never transmits private keys, signature or stamp images, or PDF bytes.
  */
 class SignOwnApiClient(
     private val baseUrl: String,
@@ -73,17 +71,13 @@ class SignOwnApiClient(
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val cleanBase = baseUrl.trimEnd('/')
 
-    suspend fun signInWithGoogle(googleIdToken: String): AuthResult = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("id_token", googleIdToken)
-        val json = postJson("/v1/auth/google", body, token = null)
-        val user = json.getJSONObject("user")
-        val preview = user.getJSONObject("public_preview")
+    suspend fun signInWithClerk(clerkSessionToken: String): AuthResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("session_token", clerkSessionToken)
+        val json = postJson("/v1/auth/clerk", body, token = null)
         AuthResult(
             accessToken = json.getString("access_token"),
-            userId = user.getString("id"),
-            displayName = user.getString("display_name"),
-            publicPreviewName = preview.getString("display_name"),
-            publicPreviewEmail = preview.optString("masked_email").takeIf { it.isNotBlank() && it != "null" },
+            expiresAt = json.getLong("expires_at"),
+            userId = json.getJSONObject("user").getString("id"),
         )
     }
 
@@ -234,7 +228,7 @@ class SignOwnApiClient(
 
     private fun executeJson(request: Request): JSONObject {
         http.newCall(request).execute().use { res ->
-            val raw = res.body?.string().orEmpty()
+            val raw = res.body.string()
             val parsed = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
             if (!res.isSuccessful) {
                 val errObj = parsed.optJSONObject("error")

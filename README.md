@@ -2,7 +2,16 @@
 
 Turn a photo of your paper signature into a clean, encrypted e-signature that **only your device can apply**, and expose any later modification to a signed PDF.
 
-> A signature image alone proves nothing because anyone can copy it. SignOwn keeps the **private key**, **signature image**, and **PDF bytes** strictly on your device. Cloudflare Workers + D1 store only account identity, device public keys, SHA-256 document hashes, and revocation history.
+> A signature image alone proves nothing because anyone can copy it. SignOwn keeps the **private key**, **signature image**, and **PDF bytes** strictly on your device. The optional server (Cloudflare Workers + D1) stores only account identity, device public keys, SHA-256 document hashes, and revocation history.
+
+## What the Android App Does
+
+- **Two ways in.** *On this phone only*: type your name, no account and no server. Or *sign in with Clerk*, using any method you enable in Clerk.
+- **Add a signature** by scanning paper (ML Kit document scanner, or the camera app where that is unavailable), choosing a picture, or drawing. Paper and shadows are removed on the phone.
+- **Make an official stamp**: design a round or rectangular one (institution, name, role, ID number, date) or scan a real rubber stamp.
+- **Authorize**: choose wording such as Approved, Verified, Checked or Certified true copy, then confirm with a fingerprint, or fingerprint or screen lock (Android 11+).
+- **Place** automatically, next to text such as "Signature" or "Principal" or in a free area, or drag and resize by hand.
+- **Seal**: a CMS signature inside the PDF exposes later changes. Accounts with a server can add a public QR record.
 
 ## Privacy Default
 
@@ -21,7 +30,7 @@ signown/
 ├── packages/shared/       # Canonical payload builders, privacy masking, Zod schemas, verdict logic
 ├── apps/api/              # Cloudflare Worker (Hono + TypeScript + D1 + daily cleanup cron)
 ├── apps/verify-web/       # Zero-upload Vite + TS SPA served via Workers Static Assets
-├── apps/android/          # Kotlin multi-module core (Keystore EC P-256, AES-GCM vault, CV cleanup, PdfSigner)
+├── apps/android/          # Compose app and Kotlin modules (Keystore EC P-256, encrypted vault, clean-up and stamps, PDF placement and signing)
 └── docs/architecture.md   # Full architecture, threat model, API contract & MVP roadmap
 ```
 
@@ -54,16 +63,28 @@ npm run dev:web
 3. Set secrets:
    - `wrangler secret put JWT_SECRET`
    - `wrangler secret put TURNSTILE_SECRET_KEY`
-4. Configure `VERIFY_BASE_URL`, `GOOGLE_CLIENT_IDS`, and `ALLOWED_ORIGINS` in `apps/api/wrangler.jsonc`.
-5. Build web assets & deploy:
+   - `wrangler secret put CLERK_SECRET_KEY`
+4. Configure `VERIFY_BASE_URL`, `CLERK_PUBLISHABLE_KEY`, and `ALLOWED_ORIGINS` in `apps/api/wrangler.jsonc`.
+5. Set `VITE_CLERK_PUBLISHABLE_KEY` in `apps/verify-web/.env`, then build and deploy:
    ```bash
    npm run build && npm --workspace @signown/api run deploy
    ```
 
+**Upgrading:** migration `0002` renames `users.google_sub` to `clerk_user_id` but cannot translate its values. Accounts created with the old Google sign-in will not match a Clerk user; people sign in again and get a new account.
+
 ## Android Setup
 
-Open `apps/android/` in Android Studio. The scaffold provides the security-critical core modules (`core-crypto`, `core-cv`, `core-pdf`) ready to wire into Jetpack Compose screens, CameraX capture, Google Credential Manager, and `PdfBox-Android` (Apache 2.0).
+Open `apps/android/` in Android Studio, or run `./gradlew :app:assembleDebug`. With no settings the app builds in phone-only mode. Both settings below are optional and go in `gradle.properties` or environment variables (repository variables for the release workflow):
+
+| Setting | Effect |
+|---|---|
+| `SIGNOWN_CLERK_PUBLISHABLE_KEY` | Shows account sign-in. Never put the Clerk *secret* key in the app. |
+| `SIGNOWN_API_BASE_URL` | Offers public QR records to signed-in accounts. |
+
+In the Clerk dashboard, enable the **Native API**, add the Android app (`app.signown`) and allow the redirect URL `clerk://app.signown.callback`. Use the same Clerk application for the app, the web page and the Worker.
 
 ## Honest Trust Notice
 
-A SignOwn **match** confirms that a PDF is byte-identical to the file recorded by a Google-authenticated SignOwn account's hardware-backed device key. It is **not** an accredited Certificate Authority (CA), Adobe AATL, or Qualified Electronic Signature (eIDAS QES).
+A SignOwn **match** confirms that a PDF is byte-identical to the file recorded by a signed-in SignOwn account using its registered device key. It is **not** an accredited Certificate Authority (CA), Adobe AATL, or Qualified Electronic Signature (eIDAS QES).
+
+Names, roles and stamps are typed in by the user and **not checked by anyone**: a stamp does not prove that its owner holds the position it shows. The signing certificate is self-signed, so PDF readers report the signer as unknown or untrusted even when the document is unchanged. Phone-only signatures also have no trusted time, no revocation and no public record.

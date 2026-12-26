@@ -12,10 +12,13 @@ enum class InkPreset(val label: String, val tintRgb: Int?) {
     DEEP_BLACK("Deep Black", 0x111827),
 }
 
-data class CleanupResult(
-    val bitmap: Bitmap,
-    val pngBytes: ByteArray,
-)
+class NoInkFoundException :
+    Exception("No ink was found. Try better light, a darker pen, or raise the ink strength.")
+
+fun Bitmap.toPng(): ByteArray = ByteArrayOutputStream().use { out ->
+    compress(Bitmap.CompressFormat.PNG, 100, out)
+    out.toByteArray()
+}
 
 /**
  * On-device signature extraction pipeline (zero server upload, zero OpenCV bloat):
@@ -23,14 +26,18 @@ data class CleanupResult(
  * 2. Computes local paper illumination using an O(W*H) integral-image box blur
  *    so shadows and yellowish lighting are removed evenly.
  * 3. Applies SignatureCleanup's soft alpha ramp for smooth anti-aliased strokes.
- * 4. Trims empty transparent margins with a small breathing margin and exports PNG.
+ * 4. Trims empty transparent margins with a small breathing margin.
  */
 object BitmapSignatureProcessor {
+    enum class Subject { SIGNATURE, STAMP }
+
     fun extractTransparentSignature(
         source: Bitmap,
         inkPreset: InkPreset = InkPreset.FOUNTAIN_BLUE,
         maxDimension: Int = 1400,
-    ): CleanupResult {
+        strength: Float = SignatureCleanup.DEFAULT_STRENGTH,
+        subject: Subject = Subject.SIGNATURE,
+    ): Bitmap {
         val scaled = scaleDownIfNeeded(source, maxDimension)
         val w = scaled.width
         val h = scaled.height
@@ -54,10 +61,14 @@ object BitmapSignatureProcessor {
             }
         }
 
-        // Window radius proportional to image size (~1/18 of max dim) kills shadows without washing ink
-        val radius = max(18, min(64, max(w, h) / 18))
+        // The window must be much wider than the ink, or it reads the ink itself as paper. Pen strokes
+        // are thin; stamps have solid areas, so they get a far wider window.
+        val radius = when (subject) {
+            Subject.SIGNATURE -> max(18, min(64, max(w, h) / 18))
+            Subject.STAMP -> max(18, max(w, h) / 4)
+        }
         val outPixels = IntArray(w * h)
-        val config = SignatureCleanup.CleanupConfig(inkTintRgb = inkPreset.tintRgb)
+        val config = SignatureCleanup.configFor(strength, inkPreset.tintRgb)
 
         var minX = w
         var minY = h
@@ -95,22 +106,15 @@ object BitmapSignatureProcessor {
         }
 
         val fullOut = Bitmap.createBitmap(outPixels, w, h, Bitmap.Config.ARGB_8888)
-        val trimmed = if (maxX >= minX && maxY >= minY) {
-            val pad = max(8, min(28, max(maxX - minX, maxY - minY) / 20))
-            val cropX = max(0, minX - pad)
-            val cropY = max(0, minY - pad)
-            val cropW = min(w - cropX, (maxX - minX + 1) + pad * 2)
-            val cropH = min(h - cropY, (maxY - minY + 1) + pad * 2)
-            Bitmap.createBitmap(fullOut, cropX, cropY, cropW, cropH)
-        } else {
-            fullOut
+        if (maxX < minX || maxY < minY) {
+            throw NoInkFoundException()
         }
-
-        val pngBytes = ByteArrayOutputStream().use { out ->
-            trimmed.compress(Bitmap.CompressFormat.PNG, 100, out)
-            out.toByteArray()
-        }
-        return CleanupResult(bitmap = trimmed, pngBytes = pngBytes)
+        val pad = max(8, min(28, max(maxX - minX, maxY - minY) / 20))
+        val cropX = max(0, minX - pad)
+        val cropY = max(0, minY - pad)
+        val cropW = min(w - cropX, (maxX - minX + 1) + pad * 2)
+        val cropH = min(h - cropY, (maxY - minY + 1) + pad * 2)
+        return Bitmap.createBitmap(fullOut, cropX, cropY, cropW, cropH)
     }
 
     private fun scaleDownIfNeeded(src: Bitmap, maxDim: Int): Bitmap {

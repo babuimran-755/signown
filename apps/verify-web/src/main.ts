@@ -4,12 +4,13 @@ import {
   type VerifyResponse,
 } from "@signown/shared";
 import { escapeHtml, formatTimestamp, sha256FileHex } from "./hash.ts";
-import { obtainTurnstileToken, renderGoogleSignInButton } from "./integrations.ts";
+import { loadClerk, obtainTurnstileToken } from "./integrations.ts";
 
 const appEl = document.getElementById("app") as HTMLElement;
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/+$/, "") ?? "";
-const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() || undefined;
+const CLERK_PUBLISHABLE_KEY =
+  (import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined)?.trim() || undefined;
 const TURNSTILE_SITE_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined)?.trim() || undefined;
 
 const SESSION_TOKEN_KEY = "signown_session_jwt";
@@ -290,11 +291,11 @@ async function renderAccountPage() {
     <section class="card">
       <h1>Account &amp; Lost-Device Revocation</h1>
       <p>
-        Sign in with Google to revoke a lost or stolen device key, manage your public signer
+        Sign in to revoke a lost or stolen device key, manage your public signer
         privacy label, or withdraw a document signed by mistake.
       </p>
       <div id="auth-panel" style="margin-top:1rem;">
-        <div id="gsi-button"></div>
+        <button id="signin-btn" class="btn" type="button" hidden>Sign In</button>
         <p id="auth-status" style="margin-top:0.5rem;font-size:0.88rem;"></p>
         <details class="dev-toggle">
           <summary>Developer JWT sign-in (local testing)</summary>
@@ -310,8 +311,38 @@ async function renderAccountPage() {
   `;
 
   const authStatus = document.getElementById("auth-status") as HTMLElement;
-  const gsiContainer = document.getElementById("gsi-button") as HTMLElement;
+  const signInBtn = document.getElementById("signin-btn") as HTMLButtonElement;
   const dashboard = document.getElementById("dashboard") as HTMLElement;
+
+  const accountUrl = `${window.location.origin}/account`;
+  const startSignIn = async () => {
+    const clerk = await loadClerk(CLERK_PUBLISHABLE_KEY);
+    await clerk?.redirectToSignIn({
+      signInFallbackRedirectUrl: accountUrl,
+      signUpFallbackRedirectUrl: accountUrl,
+    });
+  };
+
+  const signOutHere = async () => {
+    setStoredToken(null);
+    const clerk = await loadClerk(CLERK_PUBLISHABLE_KEY);
+    await clerk?.signOut();
+  };
+
+  /** Sensitive actions need a sign-in from the last 15 minutes; a new session provides one. */
+  const explainFailure = async (action: string, res: Response) => {
+    const body = (await res.json().catch(() => null)) as {
+      error?: { code?: string; message?: string };
+    } | null;
+    if (body?.error?.code === "REAUTH_REQUIRED" && CLERK_PUBLISHABLE_KEY) {
+      if (confirm(`${action} needs a recent sign-in. Sign in again now?`)) {
+        await signOutHere();
+        await startSignIn();
+      }
+      return;
+    }
+    alert(`${action} failed: ${body?.error?.message ?? `HTTP ${res.status}`}`);
+  };
 
   const loadDashboard = async (activeToken: string) => {
     dashboard.innerHTML = "<p>Loading account…</p>";
@@ -325,7 +356,8 @@ async function renderAccountPage() {
 
     if (meRes.status === 401) {
       setStoredToken(null);
-      dashboard.innerHTML = `<div class="verdict match-revoked"><p>Session expired. Please sign in again with Google.</p></div>`;
+      signInBtn.hidden = !CLERK_PUBLISHABLE_KEY;
+      dashboard.innerHTML = `<div class="verdict match-revoked"><p>Session expired. Please sign in again.</p></div>`;
       return;
     }
 
@@ -431,8 +463,8 @@ async function renderAccountPage() {
       }
     `;
 
-    document.getElementById("signout-btn")?.addEventListener("click", () => {
-      setStoredToken(null);
+    document.getElementById("signout-btn")?.addEventListener("click", async () => {
+      await signOutHere().catch(() => undefined);
       void renderAccountPage();
     });
 
@@ -440,7 +472,8 @@ async function renderAccountPage() {
       if (!confirm("Sign out of every device and invalidate all active tokens?")) return;
       const r = await fetch(`${API_BASE}/v1/auth/logout-all`, { method: "POST", headers });
       if (r.ok) {
-        setStoredToken(null);
+        await signOutHere().catch(() => undefined);
+        signInBtn.hidden = !CLERK_PUBLISHABLE_KEY;
         authStatus.textContent = "All sessions invalidated. Sign in again to continue.";
         dashboard.innerHTML = "";
       }
@@ -488,7 +521,7 @@ async function renderAccountPage() {
           await loadDashboard(activeToken);
         } else {
           btn.disabled = false;
-          alert(`Revocation failed (HTTP ${r.status}). Fresh Google sign-in (within 15 min) is required.`);
+          await explainFailure("Revoking this key", r);
         }
       });
     });
@@ -508,7 +541,7 @@ async function renderAccountPage() {
           await loadDashboard(activeToken);
         } else {
           btn.disabled = false;
-          alert(`Withdrawal failed (HTTP ${r.status}). Fresh Google sign-in may be required.`);
+          await explainFailure("Withdrawing this record", r);
         }
       });
     });
@@ -522,34 +555,48 @@ async function renderAccountPage() {
     }
   });
 
-  if (GOOGLE_CLIENT_ID) {
-    try {
-      await renderGoogleSignInButton(gsiContainer, GOOGLE_CLIENT_ID, async (idToken) => {
-        authStatus.textContent = "Signing in…";
-        const res = await fetch(`${API_BASE}/v1/auth/google`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id_token: idToken }),
-        });
-        if (!res.ok) {
-          authStatus.textContent = `Sign-in failed (HTTP ${res.status}).`;
-          return;
-        }
-        const data = (await res.json()) as { access_token: string };
-        setStoredToken(data.access_token);
-        authStatus.textContent = "";
-        await loadDashboard(data.access_token);
-      });
-    } catch (err) {
-      authStatus.textContent = err instanceof Error ? err.message : "Could not load Google Sign-In.";
-    }
-  } else {
-    authStatus.textContent =
-      "Google Sign-In button activates once VITE_GOOGLE_CLIENT_ID is configured.";
-  }
+  signInBtn.addEventListener("click", () => {
+    startSignIn().catch((err: unknown) => {
+      authStatus.textContent = err instanceof Error ? err.message : "Could not start sign-in.";
+    });
+  });
 
   if (token) {
     await loadDashboard(token);
+    return;
+  }
+
+  const clerkLoading = loadClerk(CLERK_PUBLISHABLE_KEY);
+  if (!clerkLoading) {
+    authStatus.textContent = "Sign-in activates once VITE_CLERK_PUBLISHABLE_KEY is configured.";
+    return;
+  }
+
+  try {
+    authStatus.textContent = "Checking sign-in…";
+    const clerk = await clerkLoading;
+    const sessionToken = (await clerk.session?.getToken()) ?? null;
+    if (!sessionToken) {
+      authStatus.textContent = "";
+      signInBtn.hidden = false;
+      return;
+    }
+    const res = await fetch(`${API_BASE}/v1/auth/clerk`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_token: sessionToken }),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+      throw new Error(body?.error?.message ?? `Sign-in failed (HTTP ${res.status}).`);
+    }
+    const data = (await res.json()) as { access_token: string };
+    setStoredToken(data.access_token);
+    authStatus.textContent = "";
+    await loadDashboard(data.access_token);
+  } catch (err) {
+    authStatus.textContent = err instanceof Error ? err.message : "Could not load sign-in.";
+    signInBtn.hidden = false;
   }
 }
 

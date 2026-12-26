@@ -13,7 +13,7 @@ import kotlin.math.PI
 
 /**
  * Dual-layer PdfSigner implementation powered by PdfBox-Android (Apache 2.0) + BouncyCastle:
- * - Layer 1 (`embedAndFinalize`): embeds transparent signature PNG + QR code + caption,
+ * - Layer 1 (`embedAndFinalize`): draws the placed images, plus a QR code + caption when requested,
  *   saves the final PDF, and returns the SHA-256 digest over the FINAL saved file bytes.
  * - Layer 2 (`prepareEmbeddedSignature` + `finalizeEmbeddedSignature`): additionally embeds
  *   a detached PAdES-B-B (`ETSI.CAdES.detached`) `/Type /Sig` dictionary via incremental update
@@ -39,7 +39,7 @@ class PdfBoxSigner(context: Context) : PdfSigner {
     }
 
     /**
-     * Phase 3b step 1: stamps visual signature + QR onto a temporary PDF, reloads it cleanly,
+     * Phase 3b step 1: draws the visual elements onto a temporary PDF, reloads it cleanly,
      * reserves a /Type /Sig placeholder (ETSI.CAdES.detached), and returns the exact DER
      * SignedAttributes bytes to sign via BiometricPrompt.CryptoObject.
      */
@@ -60,7 +60,8 @@ class PdfBoxSigner(context: Context) : PdfSigner {
                 outputPdf = request.outputPdf,
                 cmsConfig = cmsConfig,
                 signerName = signerName,
-                reason = "Signed with SignOwn hardware key · Verify: ${request.verifyUrl}",
+                reason = listOfNotNull(request.reason, request.qr?.let { "Verify: ${it.verifyUrl}" })
+                    .joinToString(" · "),
                 tempFileToDelete = tempStamped,
             )
         } catch (err: Throwable) {
@@ -85,26 +86,21 @@ class PdfBoxSigner(context: Context) : PdfSigner {
             pageCount = doc.numberOfPages
             require(pageCount > 0) { "PDF has no pages" }
 
-            val sigBitmap = BitmapFactory.decodeByteArray(
-                request.signaturePng,
-                0,
-                request.signaturePng.size,
-            ) ?: error("Could not decode transparent signature PNG")
-            val sigImage = LosslessFactory.createFromImage(doc, sigBitmap)
+            for (placed in request.images) {
+                val bitmap = BitmapFactory.decodeByteArray(placed.png, 0, placed.png.size)
+                    ?: error("Could not decode an image to place on the PDF")
+                drawImageOnPage(doc, placed.placement, LosslessFactory.createFromImage(doc, bitmap))
+            }
 
-            val qrBitmap = QrCodeGenerator.generateBitmap(request.verifyUrl, sizePx = 512)
-            val qrImage = LosslessFactory.createFromImage(doc, qrBitmap)
-
-            // Draw visual signature
-            drawImageOnPage(doc, request.signaturePlacement, sigImage)
-
-            // Draw QR code + subtle verification ID caption underneath
-            drawImageOnPage(
-                doc,
-                request.qrPlacement,
-                qrImage,
-                caption = "Verify: ${request.verifyUrl.substringAfterLast('/')}",
-            )
+            request.qr?.let { qr ->
+                val qrBitmap = QrCodeGenerator.generateBitmap(qr.verifyUrl, sizePx = 512)
+                drawImageOnPage(
+                    doc,
+                    qr.placement,
+                    LosslessFactory.createFromImage(doc, qrBitmap),
+                    caption = "Verify: ${qr.verifyUrl.substringAfterLast('/')}",
+                )
+            }
 
             doc.save(destination)
         }

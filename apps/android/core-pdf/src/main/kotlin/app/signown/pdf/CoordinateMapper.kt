@@ -51,4 +51,26 @@ object CoordinateMapper {
             }
         }
     }
+
+    /** Inverse of [toPdfRect]: where a rectangle in PDF points appears on the displayed page. */
+    fun toPlacement(
+        rect: PdfRectPoints,
+        pageIndex: Int,
+        boxLowerLeftX: Float,
+        boxLowerLeftY: Float,
+        boxWidth: Float,
+        boxHeight: Float,
+        pageRotationDeg: Int,
+    ): NormalizedPlacement {
+        val x = (rect.x - boxLowerLeftX) / boxWidth
+        val y = (rect.y - boxLowerLeftY) / boxHeight
+        val w = rect.width / boxWidth
+        val h = rect.height / boxHeight
+        return when (((pageRotationDeg % 360) + 360) % 360) {
+            90 -> NormalizedPlacement(pageIndex, left = y, top = x, width = h, height = w)
+            180 -> NormalizedPlacement(pageIndex, left = 1f - x - w, top = y, width = w, height = h)
+            270 -> NormalizedPlacement(pageIndex, left = 1f - y - h, top = 1f - x - w, width = h, height = w)
+            else -> NormalizedPlacement(pageIndex, left = x, top = 1f - y - h, width = w, height = h)
+        }
+    }
 }

@@ -49,7 +49,7 @@ export const requireFreshAuth = createMiddleware<{ Bindings: Env; Variables: App
         c,
         403,
         "REAUTH_REQUIRED",
-        "Please sign in again with Google to perform this sensitive action.",
+        "Please sign in again to perform this sensitive action.",
       );
     }
     await next();

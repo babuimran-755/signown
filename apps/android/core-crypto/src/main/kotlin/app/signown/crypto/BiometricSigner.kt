@@ -1,7 +1,10 @@
 package app.signown.crypto
 
+import android.content.Context
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.util.Base64
 import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -12,62 +15,39 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * Suspends while showing BiometricPrompt bound to a hardware-backed CryptoObject.
- * Guarantees the ECDSA P-256 signature only completes after a fresh strong biometric match.
+ * Guarantees the ECDSA P-256 signature only completes after the owner authenticates, using
+ * whichever [AuthorizationMethod] the key was created with.
  */
 object BiometricSigner {
-    sealed class Result {
-        data class Signed(val signatureBase64Url: String) : Result()
-        data object KeyInvalidated : Result()
-        data class Cancelled(val message: String) : Result()
-    }
-
     sealed class BytesResult {
         data class Signed(val derBytes: ByteArray) : BytesResult()
         data object KeyInvalidated : BytesResult()
         data class Cancelled(val message: String) : BytesResult()
     }
 
-    fun isStrongBiometricAvailable(activity: FragmentActivity): Boolean {
-        val manager = BiometricManager.from(activity)
-        return manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+    fun isAvailable(context: Context, method: AuthorizationMethod): Boolean =
+        method.isSupported &&
+            BiometricManager.from(context).canAuthenticate(authenticators(method)) ==
             BiometricManager.BIOMETRIC_SUCCESS
+
+    private fun authenticators(method: AuthorizationMethod): Int = when (method) {
+        AuthorizationMethod.BIOMETRIC -> Authenticators.BIOMETRIC_STRONG
+        AuthorizationMethod.BIOMETRIC_OR_SCREEN_LOCK ->
+            Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL
     }
 
-    suspend fun signWithBiometric(
-        activity: FragmentActivity,
-        keystore: SignOwnKeystore,
-        canonicalMessage: String,
-        title: String = "Confirm Signature",
-        subtitle: String = "Verify your fingerprint to apply this cryptographic signature",
-    ): Result {
-        return when (
-            val res = signBytesWithBiometric(
-                activity = activity,
-                keystore = keystore,
-                bytesToSign = canonicalMessage.toByteArray(Charsets.UTF_8),
-                title = title,
-                subtitle = subtitle,
-            )
-        ) {
-            is BytesResult.Signed -> {
-                val p1363 = DerToP1363.convert(res.derBytes)
-                val b64 = android.util.Base64.encodeToString(
-                    p1363,
-                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING,
-                )
-                Result.Signed(b64)
-            }
-            BytesResult.KeyInvalidated -> Result.KeyInvalidated
-            is BytesResult.Cancelled -> Result.Cancelled(res.message)
-        }
-    }
+    /** The fixed-length form the verification server expects. */
+    fun toBase64Url(derSignature: ByteArray): String = Base64.encodeToString(
+        DerToP1363.convert(derSignature),
+        Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+    )
 
     suspend fun signBytesWithBiometric(
         activity: FragmentActivity,
         keystore: SignOwnKeystore,
         bytesToSign: ByteArray,
-        title: String = "Confirm Signature",
-        subtitle: String = "Verify your fingerprint to apply this cryptographic signature",
+        title: String,
+        subtitle: String,
     ): BytesResult {
         val signature: Signature = try {
             keystore.initSignatureForBiometric()
@@ -76,11 +56,15 @@ object BiometricSigner {
         }
 
         val executor = ContextCompat.getMainExecutor(activity)
+        val method = keystore.authorizationMethod()
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .setNegativeButtonText("Cancel")
+            .setAllowedAuthenticators(authenticators(method))
+            .apply {
+                // The system provides its own way out when a screen lock is allowed.
+                if (method == AuthorizationMethod.BIOMETRIC) setNegativeButtonText("Cancel")
+            }
             .build()
 
         return suspendCancellableCoroutine { cont ->

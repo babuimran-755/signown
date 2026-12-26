@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SIGNOWN_API_BASE_URL: ${{ vars.SIGNOWN_API_BASE_URL }}
-      SIGNOWN_GOOGLE_WEB_CLIENT_ID: ${{ vars.SIGNOWN_GOOGLE_WEB_CLIENT_ID }}
+      SIGNOWN_CLERK_PUBLISHABLE_KEY: ${{ vars.SIGNOWN_CLERK_PUBLISHABLE_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -126,7 +126,7 @@ jobs:
           - **File:** \`${APK_NAME}\`
           - **SHA-256:** \`${SHA_VAL}\`
           - **Includes:** Layer 1 (visual signature + QR + hash ledger) and Phase 3b Layer 2 (embedded \`ETSI.CAdES.detached\` CMS/PAdES signatures).
-          - **Build defaults:** \`API_BASE_URL=https://verify.signown.app\`; configure \`SIGNOWN_API_BASE_URL\` and \`SIGNOWN_GOOGLE_WEB_CLIENT_ID\` repository variables for your deployment.
+          - **Accounts and QR records:** included only when the \`SIGNOWN_CLERK_PUBLISHABLE_KEY\` and \`SIGNOWN_API_BASE_URL\` repository variables are set. Without them the app works fully on the phone.
 
           > To publish signed **release** APKs automatically on future tags, add \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, and \`ANDROID_KEY_PASSWORD\` repository secrets.
           EOF
