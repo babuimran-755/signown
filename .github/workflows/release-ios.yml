@@ -10,10 +10,10 @@ permissions:
   contents: write
 concurrency:
   group: signown-ios-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +31,7 @@ jobs:
         working-directory: apps/ios
         run: |
           set -euo pipefail
-          xcodebuild -project SignOwn.xcodeproj -scheme SignOwn -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simulator" CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project SignOwn.xcodeproj -scheme SignOwn -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simulator" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
       - name: Archive for physical iPhone
         working-directory: apps/ios
         run: |
@@ -45,7 +45,11 @@ jobs:
           test -f "$app/SignOwn"
           test -f "$app/dist/index.html"
           test -f "$app/Assets.car"
-          test -f "$RUNNER_TEMP/SignOwn.xcarchive/Products/Applications/SignOwn.app/SignOwn"
+          device="$RUNNER_TEMP/SignOwn.xcarchive/Products/Applications/SignOwn.app"
+          test -f "$device/dist/index.html"
+          test -f "$device/Assets.car"
+          lipo "$app/SignOwn" -verify_arch arm64
+          lipo "$device/SignOwn" -verify_arch arm64
           ditto -c -k --sequesterRsrc --keepParent "$app" release/SignOwn-iOS-Simulator.zip
           ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/SignOwn.xcarchive" release/SignOwn-iPhone-unsigned.xcarchive.zip
           cp docs/ios-release.md release/INSTALL.md
