@@ -1,0 +1,42 @@
+name: Publish signed Android 0.2.0
+on:
+  push:
+    branches: [publish/android-0.2.0]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dc79cbb3b115ff87bafb76a0396d573f6d93ff8e
+          persist-credentials: false
+      - name: Verify and publish the pre-signed Android files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp docs/mobile.md release/SignOwn-guide.md
+          cp docs/release-0.2.0.md release/RELEASE.md
+          cd release
+          fetch_parts() {
+            local out="$1"
+            shift
+            for sha in "$@"; do
+              gh api "repos/$GITHUB_REPOSITORY/git/blobs/$sha" --jq .content | base64 --decode
+            done > "$out"
+          }
+          fetch_parts SignOwn-0.2.0.apk 4f4b8ae1cc7a8f0e534b62086d6e921465c7579a 80b2aa4cefbb4916ec1bdf2f5f0644a8c0934e3a 71f3028db415ffa4cb843ae4aafc21b1218c4cdb 6bb4828cc27465e1327c3779a77cddd0a75e8a2e 262b3da383c76b0bc80ee6adf4a2ddcab08270fd dd1608b00dcc0c6701eb8e3eaac1294490fbe80b 85d66bb0d8d601616fec8b01f9cb839ebd95c918 644f5992079c91149c580fa1cf2f094127245dac
+          fetch_parts SignOwn-0.2.0.aab 0516eec86fb35a321f30db2bb6f10f65435ac24e 8351a47f22d9c2911201bbea39dc85cc31b7464a 6c8a472e3e35e66db0a1ba9605376af88d7eb340 e6085b6651ea686baff5cd616a9ad11e79fc721b bd4506b20d81086d067994598e92da895a700067 2344da79f667f129e6d95b945ac6d0babe6a452c f3426385e262c3f51248edb38277dede6c8cc171 39391848097281022935f5fd71ffd624c353fe4c
+          cat > SHA256SUMS <<'END'
+          0d0d363df1d4f45292da52c7a3ad924a8bbce90612ba12c0d3faa513d3d8f324  SignOwn-0.2.0.aab
+          49139d26cd0fbf11e364627896add245e8d5175ce8b808db2e2231830af4241d  SignOwn-0.2.0.apk
+          2eb25ee27abeb28c7c3ef3d74abbc12e7dc93af03f99a1a8e8403aa7385f13eb  SignOwn-guide.md
+          7e2d4fa7b13f9d5ed186fd9b54e4f47e8f23a07c2e3d734e31444177c43353df  RELEASE.md
+          END
+          sha256sum -c SHA256SUMS
+          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)" verify --verbose --print-certs SignOwn-0.2.0.apk
+          jarsigner -verify SignOwn-0.2.0.aab
+          gh release create android-v0.2.0 --target dc79cbb3b115ff87bafb76a0396d573f6d93ff8e --prerelease --title "SignOwn 0.2.0 for Android" --notes-file RELEASE.md SignOwn-0.2.0.apk SignOwn-0.2.0.aab SignOwn-guide.md RELEASE.md SHA256SUMS
