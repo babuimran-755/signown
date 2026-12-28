@@ -16,10 +16,11 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class SignatureVault(
     private val context: Context,
+    private val name: String = "signature.png",
     private val keyAlias: String = "signown_vault_key_v1",
 ) {
     private val vaultFile: File
-        get() = File(context.filesDir, "vault/signature.png.enc").apply {
+        get() = File(context.filesDir, "vault/$name.enc").apply {
             parentFile?.mkdirs()
         }
 
@@ -28,14 +29,23 @@ class SignatureVault(
             init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         }
         val iv = cipher.iv
+        if (name != "signature.png") cipher.updateAAD(name.toByteArray())
         val ciphertext = cipher.doFinal(pngBytes)
         // Binary layout: [1-byte ivLen][iv][ciphertext+tag]
-        vaultFile.writeBytes(byteArrayOf(iv.size.toByte()) + iv + ciphertext)
+        val file = android.util.AtomicFile(vaultFile)
+        val stream = file.startWrite()
+        try {
+            stream.write(byteArrayOf(iv.size.toByte()) + iv + ciphertext)
+            file.finishWrite(stream)
+        } catch (e: Exception) {
+            file.failWrite(stream)
+            throw e
+        }
     }
 
     fun loadSignaturePng(): ByteArray? {
         if (!vaultFile.exists()) return null
-        val payload = vaultFile.readBytes()
+        val payload = android.util.AtomicFile(vaultFile).readFully()
         if (payload.size < 2) return null
         val ivLen = payload[0].toInt() and 0xFF
         val iv = payload.copyOfRange(1, 1 + ivLen)
@@ -43,6 +53,7 @@ class SignatureVault(
         val cipher = Cipher.getInstance(TRANSFORMATION).apply {
             init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
         }
+        if (name != "signature.png") cipher.updateAAD(name.toByteArray())
         return cipher.doFinal(ciphertext)
     }
 

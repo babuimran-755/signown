@@ -25,6 +25,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+        working-directory: .
+
       - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
@@ -80,7 +87,14 @@ jobs:
           SIGNOWN_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           SIGNOWN_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           SIGNOWN_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        if: steps.meta.outputs.mode == 'release'
+        with:
+          name: signown-release-bundle
+          path: apps/android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
 
       - name: Build debug APK (pre-release)
         if: steps.meta.outputs.mode == 'debug'
@@ -125,8 +139,8 @@ jobs:
 
           - **File:** \`${APK_NAME}\`
           - **SHA-256:** \`${SHA_VAL}\`
-          - **Includes:** Layer 1 (visual signature + QR + hash ledger) and Phase 3b Layer 2 (embedded \`ETSI.CAdES.detached\` CMS/PAdES signatures).
-          - **Build defaults:** \`API_BASE_URL=https://verify.signown.app\`; configure \`SIGNOWN_API_BASE_URL\` and \`SIGNOWN_GOOGLE_WEB_CLIENT_ID\` repository variables for your deployment.
+          - Includes offline PDF signing, optional password protection and a local signature and stamp library.
+          - To enable publication, configure SIGNOWN_API_BASE_URL and the Clerk-enabled verification service.
 
           > To publish signed **release** APKs automatically on future tags, add \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, and \`ANDROID_KEY_PASSWORD\` repository secrets.
           EOF
@@ -139,7 +153,7 @@ jobs:
 
           - **File:** \`${APK_NAME}\`
           - **SHA-256:** \`${SHA_VAL}\`
-          - **Includes:** Layer 1 (visual signature + QR + hash ledger) and Phase 3b Layer 2 (embedded \`ETSI.CAdES.detached\` CMS/PAdES signatures).
+          - Includes offline PDF signing, optional password protection and a local signature and stamp library.
           EOF
             )
           fi

@@ -38,6 +38,9 @@ jobs:
 
       - name: Build verify-web
         run: npm run build
+      - run: npx playwright-core install --with-deps chromium webkit
+      - run: node test/editor.mjs && node test/editor.mjs --webkit
+        working-directory: apps/mobile
 
   android:
     name: Android (unit tests & debug build)
@@ -48,6 +51,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+        working-directory: .
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -66,3 +76,20 @@ jobs:
 
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
+
+  ios:
+    name: iOS simulator build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w @signown/mobile
+      - run: brew install xcodegen
+      - working-directory: apps/ios
+        run: |
+          xcodegen generate
+          xcodebuild -project SignOwn.xcodeproj -scheme SignOwn -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

@@ -23,6 +23,7 @@ enum class HardwareLevel { STRONGBOX, TEE, SOFTWARE, UNKNOWN }
  */
 class SignOwnKeystore(
     private val keyAlias: String = "signown_signing_key_v1",
+    private val allowCredential: Boolean = false,
 ) {
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
@@ -119,7 +120,8 @@ class SignOwnKeystore(
             .setInvalidatedByBiometricEnrollment(true)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+            val auth = if (allowCredential) KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL else KeyProperties.AUTH_BIOMETRIC_STRONG
+            builder.setUserAuthenticationParameters(0, auth)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && useStrongBox) {
             builder.setIsStrongBoxBacked(true)

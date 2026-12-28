@@ -1,8 +1,8 @@
 # SignOwn
 
-Turn a photo of your paper signature into a clean, encrypted e-signature that **only your device can apply**, and expose any later modification to a signed PDF.
+Scan, draw or type a signature, design a stamp and apply it to a document. The Android and iPhone clients share a bundled offline editor. Use the phone to approve an embedded PDF signature. A Clerk account is optional.
 
-> A signature image alone proves nothing because anyone can copy it. SignOwn keeps the **private key**, **signature image**, and **PDF bytes** strictly on your device. Cloudflare Workers + D1 store only account identity, device public keys, SHA-256 document hashes, and revocation history.
+See [Mobile setup and release checks](docs/mobile.md) for builds, file support, security boundaries and remaining device tests.
 
 ## Privacy Default
 
@@ -10,7 +10,7 @@ Public verification pages (`/r/<record_id>`) display:
 - An abbreviated signer name (e.g. `Muhammad I.`)
 - A masked email address (e.g. `m***@gmail.com`)
 - Key status (`ACTIVE` or `REVOKED`), key fingerprint, and signing timestamp
-- **No raw email, no signature image, and no PDF file ever touch the server.**
+- SignOwn sends the document hash and public key when publishing. Account services receive account details including email. PDF bytes and signature images stay local.
 
 Users can customize `public_label` or disable `show_masked_email` via `PATCH /v1/me`.
 
@@ -21,6 +21,8 @@ signown/
 ├── packages/shared/       # Canonical payload builders, privacy masking, Zod schemas, verdict logic
 ├── apps/api/              # Cloudflare Worker (Hono + TypeScript + D1 + daily cleanup cron)
 ├── apps/verify-web/       # Zero-upload Vite + TS SPA served via Workers Static Assets
+├── apps/mobile/           # Shared offline editor, document conversion and CMS verification
+├── apps/ios/              # iOS 17+, SwiftUI, Secure Enclave and Keychain
 ├── apps/android/          # Kotlin multi-module core (Keystore EC P-256, AES-GCM vault, CV cleanup, PdfSigner)
 └── docs/architecture.md   # Full architecture, threat model, API contract & MVP roadmap
 ```
@@ -60,10 +62,10 @@ npm run dev:web
    npm run build && npm --workspace @signown/api run deploy
    ```
 
-## Android Setup
+## Mobile builds
 
-Open `apps/android/` in Android Studio. The scaffold provides the security-critical core modules (`core-crypto`, `core-cv`, `core-pdf`) ready to wire into Jetpack Compose screens, CameraX capture, Google Credential Manager, and `PdfBox-Android` (Apache 2.0).
+Install dependencies with `npm ci` at the repository root. In `apps/android`, run `bash gradlew test :app:assembleDebug`. Gradle builds the mobile assets. For iOS run `npm run build -w @signown/mobile` at the root, then `xcodegen generate` in `apps/ios` on macOS. Open the generated project in Xcode and select your signing team.
 
-## Honest Trust Notice
+## Trust and privacy
 
-A SignOwn **match** confirms that a PDF is byte-identical to the file recorded by a Google-authenticated SignOwn account's hardware-backed device key. It is **not** an accredited Certificate Authority (CA), Adobe AATL, or Qualified Electronic Signature (eIDAS QES).
+A valid embedded signature demonstrates integrity under the displayed public key. Device certificates are self-issued. Anyone who can view a document may copy its visible marks. Phone approval does not establish the legal identity of the signer. A public hash match confirms that the bytes match the published record. Neither check provides accredited CA, Adobe AATL or qualified signature status.

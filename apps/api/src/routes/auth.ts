@@ -3,7 +3,7 @@ import {
   GoogleAuthRequestSchema,
   UpdateMeRequestSchema,
 } from "@signown/shared";
-import { Hono } from "hono";
+import { type Context,Hono } from "hono";
 import { apiError } from "../lib/errors.ts";
 import { verifyGoogleIdToken } from "../lib/google-jwks.ts";
 import { generateUuid } from "../lib/ids.ts";
@@ -62,6 +62,10 @@ authRoutes.post("/auth/google", async (c) => {
     return apiError(c, 401, "INVALID_GOOGLE_TOKEN", "Google ID token verification failed.");
   }
 
+  return accountSession(c,claims)
+})
+
+export async function accountSession(c:Context<{Bindings:Env;Variables:AppVariables}>,claims:{sub:string,email:string,name?:string,auth_time?:number,iat?:number}){
   const nowMs = Date.now();
   const displayName = claims.name?.trim() || claims.email.split("@")[0];
   const existing = await c.env.DB.prepare("SELECT * FROM users WHERE google_sub = ?1")
@@ -120,7 +124,7 @@ authRoutes.post("/auth/google", async (c) => {
     expires_at: expiresAtMs,
     user: serializeUser(user),
   });
-});
+}
 
 authRoutes.post("/auth/logout-all", requireAuth, async (c) => {
   const { userId } = c.get("auth");

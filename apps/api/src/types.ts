@@ -3,6 +3,9 @@ export interface Env {
   ASSETS?: Fetcher;
   JWT_SECRET: string;
   GOOGLE_CLIENT_IDS: string; // comma-separated OAuth client IDs
+  CLERK_ISSUER?:string;
+  CLERK_CLIENT_ID?:string;
+  CLERK_CLIENT_SECRET?:string;
   VERIFY_BASE_URL: string;
   TURNSTILE_ENABLED?: string;
   TURNSTILE_SECRET_KEY?: string;

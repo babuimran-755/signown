@@ -1,3 +1,4 @@
+import {clerkRoutes} from "./routes/clerk.ts";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { apiError } from "./lib/errors.ts";
@@ -36,6 +37,7 @@ app.use("/v1/*", async (c, next) => {
 app.get("/v1/health", (c) => c.json({ ok: true, service: "signown-api", time: Date.now() }));
 
 app.route("/v1", authRoutes);
+app.route("/v1", clerkRoutes);
 app.route("/v1", keyRoutes);
 app.route("/v1", recordRoutes);
 app.route("/v1", verifyRoutes);

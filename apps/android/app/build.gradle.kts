@@ -5,6 +5,7 @@ plugins {
 }
 
 android {
+    sourceSets["main"].assets.srcDir("../../mobile/dist")
     namespace = "app.signown"
     compileSdk = 35
 
@@ -12,8 +13,8 @@ android {
         applicationId = "app.signown"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         // Configure your deployed Worker URL and Google Web OAuth Client ID via gradle.properties or CI env vars.
         val apiBaseUrl = (project.findProperty("SIGNOWN_API_BASE_URL")?.toString()?.takeIf { it.isNotBlank() }
@@ -93,11 +94,23 @@ dependencies {
 
     // Strong biometric prompt + Google Credential Manager
     implementation("androidx.biometric:biometric:1.1.0")
-    implementation("androidx.credentials:credentials:1.6.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     // Networking & coroutines
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }
+
+// Bundle all editor resources at build time, including the offline PDF worker.
+val editor = rootProject.file("../mobile")
+val buildEditor by tasks.registering(Exec::class) {
+    workingDir(editor)
+    inputs.files(fileTree(editor) { exclude("node_modules/**", "dist/**", "test/**") })
+    inputs.file(rootProject.file("../../package-lock.json"))
+    inputs.property("apiOrigin",System.getenv("SIGNOWN_API_BASE_URL") ?: "")
+    outputs.dir(editor.resolve("dist"))
+    commandLine(if (System.getProperty("os.name").startsWith("Windows")) "npm.cmd" else "npm", "run", "build")
+}
+tasks.named("preBuild").configure { dependsOn(buildEditor) }

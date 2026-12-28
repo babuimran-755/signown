@@ -68,6 +68,7 @@ object BiometricSigner {
         bytesToSign: ByteArray,
         title: String = "Confirm Signature",
         subtitle: String = "Verify your fingerprint to apply this cryptographic signature",
+        allowCredential: Boolean = false,
     ): BytesResult {
         val signature: Signature = try {
             keystore.initSignatureForBiometric()
@@ -76,12 +77,16 @@ object BiometricSigner {
         }
 
         val executor = ContextCompat.getMainExecutor(activity)
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+        val builder = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .setNegativeButtonText("Cancel")
-            .build()
+        val strong = BiometricManager.Authenticators.BIOMETRIC_STRONG
+        if (allowCredential && android.os.Build.VERSION.SDK_INT >= 30) {
+            builder.setAllowedAuthenticators(strong or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+        } else {
+            builder.setAllowedAuthenticators(strong).setNegativeButtonText("Cancel")
+        }
+        val promptInfo = builder.build()
 
         return suspendCancellableCoroutine { cont ->
             val prompt = BiometricPrompt(

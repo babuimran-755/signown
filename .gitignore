@@ -28,3 +28,7 @@ google-services.json
 .vscode/
 .idea/
 *.swp
+
+apps/android/.kotlin/
+apps/ios/*.xcodeproj/
+*.p12

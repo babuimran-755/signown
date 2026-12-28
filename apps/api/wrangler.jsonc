@@ -21,7 +21,7 @@
     "VERIFY_BASE_URL": "https://verify.signown.app",
     "GOOGLE_CLIENT_IDS": "REPLACE_WITH_ANDROID_AND_WEB_OAUTH_CLIENT_IDS",
     "TURNSTILE_ENABLED": "true",
-    "ALLOWED_ORIGINS": "https://verify.signown.app,http://localhost:5173"
+    "ALLOWED_ORIGINS": "https://verify.signown.app,http://localhost:5173,https://appassets.androidplatform.net,null"
   },
   "triggers": {
     "crons": ["0 3 * * *"]

@@ -303,3 +303,31 @@ test("end-to-end signing, idempotency, privacy masking, revocation, withdrawal &
   const afterLogout = await req("/v1/me", { headers: authHeaders });
   assert.equal(afterLogout.status, 401);
 });
+
+test("Clerk OAuth requires PKCE and verified identity, independent of Google login", async () => {
+ const env:Env={DB:createTestD1(),JWT_SECRET:"test-secret-1234567890123456789012",GOOGLE_CLIENT_IDS:"",VERIFY_BASE_URL:"https://verify.signown.app"}
+ const request=(suffix:string,data:object)=>worker.fetch(new Request("https://verify.signown.app/v1/auth/clerk"+suffix,{method:"POST",body:JSON.stringify(data)}),env,{} as ExecutionContext)
+ const verifier="x".repeat(43)
+ const challenge=base64UrlEncode(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))))
+ assert.equal((await request("/start",{challenge})).status,503)
+ env.CLERK_ISSUER="https://login.example.org"
+ env.CLERK_CLIENT_ID="test"
+ const start=await request("/start",{challenge})
+ const url=new URL((await start.json() as {url:string}).url)
+ assert.equal(url.searchParams.get("code_challenge"),challenge)
+ assert.equal(url.searchParams.get("code_challenge_method"),"S256")
+ assert.equal((await request("",{code:"wrong",verifier})).status,401)
+ const saved=globalThis.fetch
+ let verified=false
+ try{
+ globalThis.fetch=async input=>Response.json(String(input).endsWith("/oauth/token")?{access_token:"test"}:{sub:"user_123",email:"test@example.org",email_verified:verified})
+ const code=challenge+".one-time-code"
+ assert.equal((await request("",{code,verifier})).status,401)
+ verified=true
+ const session=await request("",{code,verifier})
+ assert.equal(session.status,200)
+ const account=await session.json() as {access_token:string,user:{email:string}}
+ assert.equal(account.user.email,"test@example.org")
+ assert.ok(account.access_token)
+ }finally{globalThis.fetch=saved}
+})
