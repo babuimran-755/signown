@@ -1,0 +1,68 @@
+name: Build and publish iPhone app
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-ios.yml'
+      - 'apps/ios/**'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: signown-ios-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w @signown/mobile
+      - run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: xcodegen generate
+      - name: Build iPhone simulator
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          xcodebuild -project SignOwn.xcodeproj -scheme SignOwn -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simulator" CODE_SIGNING_ALLOWED=NO build
+      - name: Archive for physical iPhone
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          xcodebuild -project SignOwn.xcodeproj -scheme SignOwn -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/SignOwn.xcarchive" CODE_SIGNING_ALLOWED=NO archive
+      - name: Package and validate
+        run: |
+          set -euo pipefail
+          mkdir release
+          app="$RUNNER_TEMP/simulator/Build/Products/Release-iphonesimulator/SignOwn.app"
+          test -f "$app/SignOwn"
+          test -f "$app/dist/index.html"
+          test -f "$app/Assets.car"
+          test -f "$RUNNER_TEMP/SignOwn.xcarchive/Products/Applications/SignOwn.app/SignOwn"
+          ditto -c -k --sequesterRsrc --keepParent "$app" release/SignOwn-iOS-Simulator.zip
+          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/SignOwn.xcarchive" release/SignOwn-iPhone-unsigned.xcarchive.zip
+          cp docs/ios-release.md release/INSTALL.md
+          { echo "SignOwn 0.2.3"; echo "Creator: Abdullah Imran"; echo "Commit: $GITHUB_SHA"; xcodebuild -version; } > release/BUILD.txt
+          (cd release && shasum -a 256 *.zip INSTALL.md BUILD.txt > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SignOwn-iOS-0.2.3
+          path: release/
+          if-no-files-found: error
+      - name: Publish iOS prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view ios-v0.2.3 >/dev/null 2>&1; then
+            gh release upload ios-v0.2.3 release/* --clobber
+          else
+            gh release create ios-v0.2.3 --target "$GITHUB_SHA" --prerelease --title "SignOwn 0.2.3 for iPhone" --notes-file docs/ios-release.md release/*
+          fi
