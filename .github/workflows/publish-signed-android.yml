@@ -1,0 +1,24 @@
+name: Publish signed Android 0.2.3
+on:
+  push:
+    branches: [publish/android-0.2.3]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish signed packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat payload/part-* > release.tar
+          echo '0608e0c23207b1167398ae2114e564047943044a5e18e7131ee44d8b18076f5c  release.tar' | sha256sum -c -
+          mkdir release
+          tar xf release.tar -C release
+          (cd release && sha256sum -c SHA256SUMS)
+          gh release create android-v0.2.3 --target bc04936efe4eba4244c7ed12b99d2f994682db5f --prerelease --title 'SignOwn 0.2.3 for Android' --notes-file android-notes.md release/*
