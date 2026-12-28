@@ -13,8 +13,13 @@ targets:
         buildPhase: resources
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.2.3"
+        CURRENT_PROJECT_VERSION: "5"
         PRODUCT_BUNDLE_IDENTIFIER: app.signown.mobile
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Listen for an optional signature placement instruction.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Transcribe signature placement instructions on this phone.
         INFOPLIST_KEY_NSFaceIDUsageDescription: Approve signatures and unlock your SignOwn vault.
         INFOPLIST_KEY_NSCameraUsageDescription: Scan a signature, stamp or document.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Choose a signature or document.

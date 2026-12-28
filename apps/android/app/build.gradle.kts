@@ -13,8 +13,8 @@ android {
         applicationId = "app.signown"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 5
+        versionName = "0.2.3"
 
         // Configure your deployed Worker URL and Google Web OAuth Client ID via gradle.properties or CI env vars.
         val apiBaseUrl = (project.findProperty("SIGNOWN_API_BASE_URL")?.toString()?.takeIf { it.isNotBlank() }

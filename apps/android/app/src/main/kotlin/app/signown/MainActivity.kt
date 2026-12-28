@@ -20,6 +20,55 @@ class MainActivity : FragmentActivity() {
     private val origin = "https://appassets.androidplatform.net"
     private lateinit var web: WebView
     private val keys by lazy { SignOwnKeystore("signown_offline_v2", allowCredential = true) }
+    private var listener: android.speech.SpeechRecognizer? = null
+    private var speechId: Int? = null
+    private val speechTimeout = Runnable { finishSpeech("") }
+    private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (speechId != null) {
+            if (granted && unlocked) listen() else finishSpeech("")
+        }
+    }
+
+    private fun finishSpeech(text: String) {
+        val id = speechId ?: return
+        speechId = null
+        web.removeCallbacks(speechTimeout)
+        listener?.destroy()
+        listener = null
+        reply(id, text, if (text.isBlank()) "Offline speech unavailable. Type your placement instead." else "")
+    }
+
+    private fun listen() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return finishSpeech("")
+        try {
+            val engine = android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            listener = engine
+            engine.setRecognitionListener(object : android.speech.RecognitionListener {
+                override fun onResults(results: Bundle?) {
+                    if (engine != listener) return
+                    val text = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                    finishSpeech(text?.firstOrNull().orEmpty())
+                }
+                override fun onError(error: Int) { if (engine == listener) finishSpeech("") }
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            web.postDelayed(speechTimeout, 12000)
+            engine.startListening(android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"en-US")
+                putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
+            })
+        } catch (_: Exception) {
+            finishSpeech("")
+        }
+    }
+
     private var unlocked = false
     private var chooser: ValueCallback<Array<Uri>>? = null
     private var camera: PermissionRequest? = null
@@ -71,6 +120,7 @@ class MainActivity : FragmentActivity() {
                 val mime = when(path.substringAfterLast('.')) {
                     "js" -> "application/javascript"
                     "css" -> "text/css"
+                    "svg" -> "image/svg+xml"
                     "html" -> "text/html"
                     else -> "application/octet-stream"
                 }
@@ -110,7 +160,17 @@ class MainActivity : FragmentActivity() {
                     val op = data.getString("op")
                     if(op !in setOf("exists","lock","unlock")) check(unlocked) { "Unlock the vault first" }
                     val result = when(op) {
-                        "lock" -> { unlocked = false; "" }
+                        "lock" -> { unlocked = false; finishSpeech(""); "" }
+                        "stopSpeech" -> { finishSpeech(""); "" }
+                        "listen" -> {
+                            check(speechId == null)
+                            check(android.os.Build.VERSION.SDK_INT >= 31 && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this@MainActivity)) {
+                                "Offline speech unavailable. Type your placement instead."
+                            }
+                            speechId = id
+                            microphone.launch(android.Manifest.permission.RECORD_AUDIO)
+                            return@launch
+                        }
                         "exists" -> if (java.io.File(filesDir,"vault/mobile_index.enc").exists() || java.io.File(filesDir,"vault/signature.png.enc").exists()) "yes" else ""
                         "unlock" -> {
                             val prompt = BiometricPrompt(this@MainActivity,object: BiometricPrompt.AuthenticationCallback() {
@@ -168,6 +228,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        finishSpeech("")
         web.destroy()
         super.onDestroy()
     }

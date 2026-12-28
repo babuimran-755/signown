@@ -1,0 +1,1 @@
+<resources><style name="SignOwnTheme" parent="android:style/Theme.Material.Light.NoActionBar"><item name="android:windowSplashScreenBackground">@color/signown_indigo</item><item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_signown</item><item name="android:colorAccent">@color/signown_indigo</item></style></resources>

@@ -11,6 +11,18 @@
 7. Use **Verify** to check a single SignOwn CMS signature locally. An unrecognized key has no established identity. Confirm the full fingerprint independently. Local checks do not fetch revocations or supply a trusted time.
 8. Back up marks in Settings. Optionally include documents. Use a separate passphrase of ten or more characters. Restoring adds copies. Signing keys and account sessions do not transfer.
 
+## Import a signature in 0.2.2
+
+Open a PDF or Word document, then choose **Import signature** below the page. Pick a PNG, JPG or JPEG. SignOwn keeps existing transparency by default and removes the paper background from opaque images. Edit the ink, crop, rotate or erase marks before choosing **Save & place**. Name the signature to save a reusable copy in the encrypted library. Adjust the selected copy on the current page or use **Auto place**. Review before approving the export. The original image stays unchanged.
+
+## Signature placement
+
+- **Sign here** marks an empty PDF signature field or a likely signing label on the displayed page. Tap it to use your only saved signature, choose between saved signatures, or create one in the document. Plain lines in scans are suggestions. Tap the line you want.
+- **Auto place** uses an open field or label on the current page. If there is none, it checks other pages for PDF fields or readable signature labels. Choose between matches. Check the preview before approving. A scan without searchable text supports line suggestions on the displayed page and manual positioning.
+- **Place signature** adds a signature for manual adjustment. Drag it, tap a blank location, or draw a box on the page. The lower handle resizes proportionally and the upper handle rotates. Pan deselects a mark to let you scroll. Undo and redo work before approval.
+- **Tell where** accepts English instructions such as “bottom right on page 2”, “above Client name” or “sign last page”. When a mark is selected this moves it. Tap Pan first to place another signature. To dictate, choose Speak placement and confirm the transcript. Microphone access is optional. Speech requires an available on-device US English recognizer on Android 12+ or iOS 17+. Type the instruction if the model is unavailable.
+- **Review & sign** is still required. Moving a mark never authorizes a signature. A PDF receives one cryptographic signature covering all visual marks. When several empty fields are chosen the first linked one receives the digital signature.
+
 ## Compatibility and limits
 
 - Use a current Android System WebView or iOS 17+. File import and encrypted backups are limited to 24 MB each. Operations run in memory. Large scans can still exhaust memory. Use smaller batches.
@@ -61,3 +73,7 @@ Sign in using the external browser and paste the one-time response into SignOwn.
 ## Release checks still required
 
 Test real camera permission denial, rotation, lock timeout, enrollment changes, interrupted exports, failed storage writes, recovery from a backup and an offline cold start on both phones. Validate common PDFs in independent viewers and compare complex Word documents against their originals. Confirm live Clerk redirects, one-time code handling, CORS, failed publication retries, revocation and withdrawal against staging. Review dependency licenses, platform privacy declarations and release signing before store submission.
+
+## SignOwn branding
+
+Created and published by Abdullah Imran. Version 0.2.3 includes the real Android launcher and installation icon, adaptive and themed icon variants, a startup logo, in-app identity, iOS icon assets and editable SVG brand sources in branding/. Android uses the existing release certificate for upgrades. Store publisher identity is controlled by the developer account used to submit the app.

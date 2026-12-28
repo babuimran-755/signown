@@ -1,5 +1,9 @@
 # SignOwn
 
+Created and published by **Abdullah Imran**.
+
+![SignOwn brand](branding/signown-feature-1024x500.png)
+
 Scan, draw or type a signature, design a stamp and apply it to a document. The Android and iPhone clients share a bundled offline editor. Use the phone to approve an embedded PDF signature. A Clerk account is optional.
 
 See [Mobile setup and release checks](docs/mobile.md) for builds, file support, security boundaries and remaining device tests.

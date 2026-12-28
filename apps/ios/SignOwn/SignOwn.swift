@@ -23,6 +23,16 @@ enum Failure: Error { case unavailable, invalid }
 
 final class StudioController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate, UIDocumentPickerDelegate {
     private var web: WKWebView!
+    private var dictation: PlacementSpeech?
+    private func listen(_ id: Int) {
+        guard dictation == nil else { reply(id,error:"Already listening"); return }
+        let speech = PlacementSpeech()
+        dictation = speech
+        speech.start { [weak self] text in
+            self?.dictation = nil
+            self?.reply(id,text,error:text.isEmpty ? "Offline speech unavailable. Type your placement instead." : "")
+        }
+    }
     private var unlocked = false
     private var pending: (Int, URL)?
     private let storage = DispatchQueue(label: "app.signown.private")
@@ -109,7 +119,7 @@ final class StudioController: UIViewController, WKScriptMessageHandler, WKNaviga
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.isFileURL == true,
               let data = message.body as? [String:Any], let id = data["id"] as? Int,
               let op = data["op"] as? String, let name = data["name"] as? String, let value = data["value"] as? String else { return }
-        if op == "lock" { unlocked = false; reply(id); return }
+        if op == "lock" { unlocked = false; dictation?.finish(); reply(id); return }
         if !unlocked && !["exists","unlock"].contains(op) { reply(id,error:"Unlock your vault first"); return }
         if op == "exists" {
             let index = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("vault/index")
@@ -125,6 +135,8 @@ final class StudioController: UIViewController, WKScriptMessageHandler, WKNaviga
             }
             return
         }
+        if op == "listen" { listen(id); return }
+        if op == "stopSpeech" { dictation?.finish(); reply(id); return }
         if op == "browser" {
             guard let url = URL(string:value), url.scheme == "https", url.path == "/oauth/authorize" else { reply(id,error:"Invalid authentication URL"); return }
             UIApplication.shared.open(url) { ok in self.reply(id,error:ok ? "" : "Browser unavailable") }

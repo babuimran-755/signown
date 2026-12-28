@@ -1,4 +1,14 @@
-import { canvas, readImage, scale, clean, trim, lettering } from "./art.js";
+import { instruction, fit, targets, namedBoxes } from "./placement.js";
+import {
+  transparentArtwork,
+  preserveInk,
+  canvas,
+  readImage,
+  scale,
+  clean,
+  trim,
+  lettering,
+} from "./art.js";
 import { base64, decode, verify, hash, finalize } from "./signing.js";
 import { preview, render, convert } from "./documents.js";
 import { editable } from "./word.js";
@@ -96,7 +106,7 @@ function pick(accept, multiple = false, capture = false) {
 }
 function screen(title, content, back) {
   stopCamera();
-  app.innerHTML = `<header>${back ? button("‹ Back", back) : "<b>" + icon("Sign", 38) + "SignOwn</b>"}<span class="secure">● Encrypted on device</span></header>${back ? "<h1>" + esc(title) + "</h1>" : ""}${content}${
+  app.innerHTML = `<header>${back ? button("‹ Back", back) : "<b>" + '<img class="brand-icon" src="signown-icon.svg" alt="">' + "SignOwn</b>"}<span class="secure">● Encrypted on device</span></header>${back ? "<h1>" + esc(title) + "</h1>" : ""}${content}${
     back
       ? ""
       : "<nav>" +
@@ -339,10 +349,25 @@ async function camera(page = false, files = []) {
   if ($("video")) $("video").srcObject = stream;
   else stopCamera();
 }
+async function importSignature() {
+  const current = doc;
+  const [f] = await pick("image/png,image/jpeg,.png,.jpg,.jpeg");
+  if (!f || current !== doc || !doc || doc.review) return;
+  if (f.size > 24000000) throw Error("Choose a signature smaller than 24 MB.");
+  const header = new Uint8Array(await f.slice(0, 8).arrayBuffer());
+  if (!(
+    (header[0] === 255 && header[1] === 216 && header[2] === 255) ||
+    [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => header[i] === n)
+  ))
+    throw Error("Choose a PNG or JPEG signature.");
+  await fromPhoto(f);
+}
 async function fromPhoto(f) {
   const url = URL.createObjectURL(f);
   try {
-    create("Scan", scale(await readImage(url)));
+    const current = doc;
+    const photo = scale(await readImage(url));
+    if (current === doc && state) create("Scan", photo);
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -354,7 +379,11 @@ const authorize = async (bytes, why) => {
     why,
   );
 };
-const returnToDoc = () => (doc ? editor() : home());
+const returnToDoc = () => {
+  if (!doc) return home();
+  doc.destination = null;
+  return editor();
+};
 
 function create(kind, photo, existing) {
   const scan = kind === "Scan",
@@ -382,12 +411,16 @@ function create(kind, photo, existing) {
         $("preview").replaceChildren(photo);
         return;
       }
-      c = clean(
-        photo,
-        Number($("strength").value),
-        $("original").checked ? null : $("ink").value,
-        $("denoise").checked,
-      );
+      const keep = $("preserve")?.checked;
+      $("strength").disabled = $("denoise").disabled = !!keep;
+      c = keep
+        ? preserveInk(photo, $("original").checked ? null : $("ink").value)
+        : clean(
+            photo,
+            Number($("strength").value),
+            $("original").checked ? null : $("ink").value,
+            $("denoise").checked,
+          );
       base = scale(c);
     }
     if (!draw && !scan) c = lettering({ ...design(), logo });
@@ -481,8 +514,10 @@ function create(kind, photo, existing) {
     else state.assets.unshift(a);
     await save();
     if (doc) {
+      const destination = doc.destination;
+      doc.destination = null;
       await editor();
-      await insert(a);
+      await insert(a, destination);
     } else home();
   }
   screen(
@@ -502,6 +537,9 @@ function create(kind, photo, existing) {
           )
         : "") +
       '<div id="preview"></div>' +
+      (scan && photo && transparentArtwork(photo)
+        ? '<label><input id="preserve" type="checkbox" checked> Keep PNG transparency</label>'
+        : "") +
       (scan
         ? '<label>Background removal<input id="strength" type="range" min="1" max="85" value="18"></label><label><input type="checkbox" id="original" checked> Original ink</label><label><input type="checkbox" id="denoise" checked> Remove specks</label><label><input type="checkbox" id="compare"> Compare original</label><small>Changing cleanup resets manual edits.</small>'
         : "") +
@@ -577,7 +615,7 @@ function create(kind, photo, existing) {
               : ["cursive", "serif", "sans-serif"],
           )) +
       `<label>Ink color<input type="color" id="ink" value="${esc(d.ink || "#173e87")}"></label>` +
-      button("Save to library", done, "primary"),
+      button(doc ? "Save & place" : "Save to library", done, "primary"),
     returnToDoc,
   );
   app.querySelectorAll("input,select").forEach(
@@ -716,7 +754,327 @@ function checkpoint() {
   if (doc.past.length > 40) doc.past.shift();
   doc.future = [];
 }
+// The same mark object drives the live preview, draft and final export.
+function showHandles(img, m) {
+  const sheet = $("sheet");
+  sheet.querySelectorAll(".handle").forEach((b) => b.remove());
+  if (m.locked || doc.review) return;
+  const place = () => {
+    const r = sheet.getBoundingClientRect();
+    const angle = (m.angle * Math.PI) / 180;
+    for (const b of sheet.querySelectorAll(".handle")) {
+      const dx = (m.w * r.width) / 2,
+        dy =
+          (b.dataset.mode === "size" ? 1 : -1) *
+          Math.max(23, (m.h * r.height) / 2);
+      b.style.left =
+        clamp(
+          m.x * r.width + dx * Math.cos(angle) - dy * Math.sin(angle),
+          15,
+          r.width - 15,
+        ) + "px";
+      b.style.top =
+        clamp(
+          m.y * r.height + dx * Math.sin(angle) + dy * Math.cos(angle),
+          15,
+          r.height - 15,
+        ) + "px";
+    }
+  };
+  for (const mode of ["size", "turn"]) {
+    const b = document.createElement("button");
+    b.className = "handle";
+    b.dataset.mode = mode;
+    b.textContent = mode === "size" ? "↘" : "↻";
+    b.setAttribute(
+      "aria-label",
+      mode === "size" ? "Drag to resize" : "Drag to rotate",
+    );
+    b.onpointerdown = (e) => {
+      e.stopPropagation();
+      if (!e.isPrimary) return;
+      b.setPointerCapture(e.pointerId);
+      const start = { ...m },
+        r = sheet.getBoundingClientRect();
+      const relative = (p) => [
+        p.clientX - r.left - r.width * start.x,
+        p.clientY - r.top - r.height * start.y,
+      ];
+      const [x, y] = relative(e);
+      checkpoint();
+      b.onpointermove = (p) => {
+        const [u, v] = relative(p);
+        Object.assign(m, start);
+        if (mode === "size") {
+          const k = clamp(
+            Math.hypot(u, v) / Math.max(1, Math.hypot(x, y)),
+            0.025 / start.w,
+            1 / start.w,
+          );
+          m.w *= k;
+          m.h *= k;
+        } else
+          m.angle = Math.round(
+            start.angle +
+              ((Math.atan2(v, u) - Math.atan2(y, x)) * 180) / Math.PI,
+          );
+        bound(m);
+        paint(img, m);
+        place();
+      };
+      b.onpointerup = b.onpointercancel = () => {
+        b.onpointermove = null;
+        draft();
+      };
+    };
+    sheet.append(b);
+  }
+  place();
+}
+function paint(img, m) {
+  img.style.cssText =
+    "width:" +
+    100 * m.w +
+    "%;height:" +
+    100 * m.h +
+    "%;left:" +
+    100 * m.x +
+    "%;top:" +
+    100 * m.y +
+    "%;transform:translate(-50%,-50%) rotate(" +
+    m.angle +
+    "deg);opacity:" +
+    m.opacity;
+}
+
+function showTargets() {
+  const sheet = $("sheet");
+  sheet.querySelectorAll(".target").forEach((b) => b.remove());
+  if (doc.review || (doc.selected >= 0 && !doc.choices)) return;
+  const boxes = doc.choices || doc.info.boxes;
+  boxes.forEach((box, i) => {
+    if (
+      !doc.choices &&
+      doc.marks.some(
+        (m) =>
+          m.page === doc.page &&
+          Math.abs(m.x - box.x) < box.w / 2 &&
+          Math.abs(m.y - box.y) < box.h / 2,
+      )
+    )
+      return;
+    const b = document.createElement("button");
+    b.className = "target";
+    b.textContent = box.uncertain ? "Line " + (i + 1) : "Sign here";
+    b.setAttribute(
+      "aria-label",
+      "Sign here " + (i + 1) + (box.title ? " " + box.title : ""),
+    );
+    b.style.cssText =
+      "width:" +
+      box.w * 100 +
+      "%;height:" +
+      box.h * 100 +
+      "%;left:" +
+      box.x * 100 +
+      "%;top:" +
+      box.y * 100 +
+      "%";
+    b.onpointerdown = (e) => e.stopPropagation();
+    b.onclick = () =>
+      applyAt(box, doc.choices ? doc.marks[doc.choiceIndex] : null);
+    sheet.append(b);
+  });
+}
+function selectSignature(box) {
+  const options = state.assets.filter((a) => a.kind !== "Stamp");
+  const apply = (a) => insert(a, box);
+  if (options.length === 1) return apply(options[0]);
+  dlg.innerHTML =
+    '<h2>Choose a signature</h2><div class="grid">' +
+    options
+      .map((a) =>
+        button(
+          '<img alt="" src="' + a.src + '">' + esc(a.name),
+          () => apply(a),
+          "asset",
+        ),
+      )
+      .join("") +
+    "</div>" +
+    button(
+      "Scan, draw or type",
+      () => {
+        dlg.close();
+        doc.destination = box;
+        create("Scan");
+      },
+      "primary",
+    ) +
+    button("Cancel", () => dlg.close());
+  dlg.showModal();
+}
+function applyAt(box, existing) {
+  doc.choices = null;
+  if (!existing) return selectSignature(box);
+  if (existing.locked) throw Error("Unlock this mark before moving it.");
+  return change(() => {
+    doc.selected = doc.marks.indexOf(existing);
+    if (existing.page !== doc.page)
+      existing.h *=
+        $("sheet").clientWidth / $("sheet").clientHeight / doc.oldRatio;
+    Object.assign(existing, fit(existing, box), { page: doc.page });
+    bound(existing);
+    reveal();
+  });
+}
+function reveal() {
+  const sheet = $("sheet"),
+    m = doc.marks[doc.selected],
+    scroller = $("scroll");
+  scroller.scrollTop = sheet.offsetHeight * m.y - scroller.clientHeight / 2;
+  scroller.scrollLeft = sheet.offsetWidth * m.x - scroller.clientWidth / 2;
+}
+async function locate(byText = false) {
+  const d = doc;
+  let cmd = { page: d.page, auto: true };
+  if (byText) {
+    const prompt = ask(
+      "Where should it go?",
+      "Type or speak in English. Try “bottom right on page 2”, “above Client name” or “sign last page”. Check the instruction before placing.",
+      "Place",
+      '<input id="answer" required aria-label="Placement" placeholder="Bottom right" maxlength="150"><button type="button" class="soft" id="speak">Speak placement</button><p id="heard" role="status"></p>',
+    );
+    const speak = $("speak"),
+      input = $("answer"),
+      status = $("heard");
+    let listening = false;
+    speak.onclick = async () => {
+      if (listening) return;
+      speak.disabled = listening = true;
+      status.textContent = "Listening on this phone…";
+      try {
+        const text = await phone("listen", "placement");
+        if (text) {
+          input.value = text;
+          status.textContent = "Review the words, then tap Place.";
+        } else status.textContent = "No instruction heard. Type it instead.";
+      } catch (err) {
+        status.textContent = err.message;
+      } finally {
+        speak.disabled = listening = false;
+      }
+    };
+    const text = await prompt;
+    if (listening) phone("stopSpeech", "placement").catch(() => {});
+    if (!text || d !== doc) return;
+    cmd = instruction(text, d.page, d.pdf.numPages);
+  }
+  const choiceIndex = d.selected;
+  const selected = d.marks[choiceIndex];
+  if (selected?.locked)
+    throw Error("Unlock the mark or tap Pan to deselect it.");
+  const oldRatio = $("sheet").clientWidth / $("sheet").clientHeight;
+  function available(info, index) {
+    return info.boxes.filter(
+      (b) =>
+        !d.marks.some(
+          (m) =>
+            m !== selected &&
+            m.page === index &&
+            Math.abs(m.x - b.x) < b.w / 2 &&
+            Math.abs(m.y - b.y) < b.h / 2,
+        ),
+    );
+  }
+  // Inspect other pages without rendering their pixel buffers. Only render the
+  // chosen page, so a long contract doesn't need a stack of full-size canvases.
+  if (
+    !byText &&
+    d.pdf.numPages > 1 &&
+    !available(d.info, d.page).some((b) => !b.uncertain)
+  ) {
+    const choices = [],
+      origin = d.page;
+    dlg.innerHTML =
+      '<p id="searching">Finding signature fields…</p>' +
+      button("Cancel", () => dlg.close());
+    dlg.showModal();
+    try {
+      for (let i = 0; i < d.pdf.numPages; i++) {
+        if (i === origin) continue;
+        if (!dlg.open || doc !== d || d.review) return;
+        $("searching").textContent =
+          "Checking page " + (i + 1) + " of " + d.pdf.numPages;
+        const info = await targets(d, i).catch(() => ({ boxes: [] }));
+        if (available(info, i).length) choices.push(i);
+      }
+      if (!dlg.open || doc !== d) return;
+    } finally {
+      if ($("searching")) dlg.close();
+    }
+    if (choices.length === 1) cmd.page = choices[0];
+    else if (choices.length > 1) {
+      const page = await ask(
+        "Choose a signing page",
+        "Several pages have open signature areas.",
+        "Show page",
+        '<select id="answer" aria-label="Signing page">' +
+          choices
+            .map(
+              (i) => '<option value="' + i + '">Page ' + (i + 1) + "</option>",
+            )
+            .join("") +
+          "</select>",
+      );
+      if (page === null || d !== doc) return;
+      cmd.page = Number(page);
+    }
+  }
+  if (cmd.page !== d.page) {
+    d.page = cmd.page;
+    d.selected = -1;
+    await editor();
+  }
+  if (d !== doc) return;
+  d.choiceIndex = choiceIndex;
+  d.oldRatio = oldRatio;
+  let boxes;
+  if (cmd.label) boxes = namedBoxes(d.info, cmd);
+  else if (cmd.auto) boxes = available(d.info, d.page);
+  else {
+    const w = 0.28,
+      h = 0.095;
+    boxes = [
+      {
+        x: 0.04 + w / 2 + cmd.x * (0.92 - w),
+        y: 0.035 + h / 2 + cmd.y * (0.93 - h),
+        w,
+        h,
+      },
+    ];
+  }
+  if (!boxes.length) {
+    toast(
+      cmd.label
+        ? "No matching text on this page. Try a position or tap Place signature."
+        : "No open signature line found. Tap Place signature, then tap or draw a box.",
+    );
+    return;
+  }
+  if (boxes.length === 1 && !boxes[0].uncertain)
+    return applyAt(boxes[0], selected);
+  d.choices = boxes;
+  showTargets();
+  $("sheet").querySelector(".target")?.scrollIntoView({ block: "nearest" });
+  toast("Tap the highlighted area you want.");
+}
 function refreshMarks() {
+  doc.choices = null;
+  $("sheet")
+    .querySelectorAll(".handle")
+    .forEach((b) => b.remove());
+  showTargets();
   $("sheet").style.touchAction =
     doc.selected >= 0 && !doc.review ? "none" : "auto";
   const sheet = $("sheet");
@@ -728,18 +1086,20 @@ function refreshMarks() {
     img.alt = m.name;
     img.draggable = false;
     if (i === doc.selected && !doc.review) img.className = "chosen";
-    function place() {
-      img.style.cssText = `width:${100 * m.w}%;height:${100 * m.h}%;left:${100 * m.x}%;top:${100 * m.y}%;transform:translate(-50%,-50%) rotate(${m.angle}deg);opacity:${m.opacity}`;
-    }
-    place();
+    paint(img, m);
+    if (i === doc.selected && !doc.review) showHandles(img, m);
     sheet.append(img);
     if (doc.review) return;
     img.onpointerdown = (e) => {
+      if (!e.isPrimary) return;
+      doc.choices = null;
       e.stopPropagation();
       img.setPointerCapture(e.pointerId);
       sheet.querySelectorAll("img").forEach((el) => (el.className = ""));
       img.className = "chosen";
       doc.selected = i;
+      showTargets();
+      showHandles(img, m);
       sheet.style.touchAction = "none";
       controls();
       if (m.locked) return;
@@ -749,10 +1109,21 @@ function refreshMarks() {
         m.x = x + (event.clientX - e.clientX) / sheet.clientWidth;
         m.y = y + (event.clientY - e.clientY) / sheet.clientHeight;
         bound(m);
-        place();
+        paint(img, m);
+        showHandles(img, m);
       };
       img.onpointerup = img.onpointercancel = () => {
         img.onpointermove = null;
+        if (
+          m.field &&
+          !doc.info.boxes.some(
+            (b) =>
+              b.field === m.field &&
+              Math.abs(m.x - b.x) <= b.w / 2 &&
+              Math.abs(m.y - b.y) <= b.h / 2,
+          )
+        )
+          delete m.field;
         draft();
       };
     };
@@ -867,9 +1238,11 @@ function controls() {
           ),
         ));
 }
-async function insert(asset) {
+async function insert(asset, box) {
   if (dlg.open) dlg.close();
+  const current = doc;
   const im = await readImage(asset.src);
+  if (!current || current !== doc || doc.review) return;
   const ratio = $("sheet").clientWidth / $("sheet").clientHeight;
   const w = Math.min(0.32, (0.35 * im.width) / im.height / ratio);
   await change(() => {
@@ -885,8 +1258,12 @@ async function insert(asset) {
         angle: 0,
         opacity: 1,
       }) - 1;
+    const m = doc.marks[doc.selected];
+    if (box) Object.assign(m, fit(m, box));
+    bound(m);
+    reveal();
   });
-  toast("Drag the mark or draw a box on the page to fit it.");
+  toast("Drag to move. Use the round handles to resize or rotate.");
 }
 function chooseMark() {
   dlg.innerHTML =
@@ -914,9 +1291,14 @@ async function label(text) {
 async function editor(review = false) {
   const d = doc;
   d.review = review;
+  d.choices = null;
   const page = d.page,
     c = await render(d.pdf, page);
-  if (d !== doc || page !== d.page) return;
+  const info = review
+    ? { boxes: [], labels: [] }
+    : await targets(d, page, c).catch(() => ({ boxes: [], labels: [] }));
+  if (d !== doc || page !== d.page || review !== d.review) return;
+  d.info = info;
   function move(delta) {
     d.page = clamp(d.page + delta, 0, d.pdf.numPages - 1);
     d.selected = -1;
@@ -940,6 +1322,8 @@ async function editor(review = false) {
       button("Zoom", () => {
         $("sheet").style.width =
           $("sheet").style.width === "175%" ? "100%" : "175%";
+        refreshMarks();
+        if (d.selected >= 0) reveal();
       }),
       button("Pan", () => {
         d.selected = -1;
@@ -952,6 +1336,13 @@ async function editor(review = false) {
             button("Redo", () => step(d.future, d.past)),
           ]),
     ) +
+      (review
+        ? ""
+        : '<div class="place-actions">' +
+          button("Place signature", () => selectSignature()) +
+          button("Auto place", () => locate()) +
+          button("Tell where", () => locate(true)) +
+          "</div>") +
       '<div id="scroll"><div id="sheet"></div></div><div id="controls"></div>' +
       (review
         ? `<div class="card"><b>${d.marks.length} marks · ${d.pdf.numPages} pages</b><p>Approve with your phone. First use requires a separate signing key setup.</p><label><input id="protect" type="checkbox" ${d.password ? "checked" : ""}> Require a PDF password</label><div id="passwords" ${d.password ? "" : "hidden"}><input type="password" id="secret" autocomplete="new-password" placeholder="Password · 8+ characters"><input type="password" id="confirm" autocomplete="new-password" placeholder="Confirm password"><small>Keep this password safe. It cannot be recovered.</small></div><p id="warning">${d.password ? "" : "Anyone with the exported PDF can open it."}</p></div>` +
@@ -962,6 +1353,7 @@ async function editor(review = false) {
           button("Current page as PNG", () => finish("png"), "soft") +
           "<p>Word and image copies contain visual marks only. PDF protection applies only to PDFs.</p>"
         : tools(
+            button("Import signature", importSignature, "soft"),
             button("＋ Mark", chooseMark, "soft"),
             button("Text", async () =>
               label(await promptText("Text or initials")),
@@ -970,7 +1362,7 @@ async function editor(review = false) {
             button("✓", () => label("✓")),
             button("×", () => label("×")),
           ) +
-          "<small>Drag a mark to move it. Tap a blank spot or draw a box to fit the selected mark.</small>" +
+          "<small>Tap a highlighted line, or place a signature and drag it. Draw a box to fit. Tell where accepts typed or dictated instructions.</small>" +
           button(
             "Review & sign",
             () => {
@@ -998,10 +1390,12 @@ async function editor(review = false) {
   } else {
     sheet.onpointerdown = (e) => {
       const m = d.marks[d.selected];
-      if (!m || m.locked || m.page !== page) return;
+      if (!e.isPrimary || !m || m.locked || m.page !== page) return;
       const r = sheet.getBoundingClientRect(),
         x = (e.clientX - r.left) / r.width,
         y = (e.clientY - r.top) / r.height;
+      const before = { ...m },
+        img = sheet.querySelector("img.chosen");
       const box = document.createElement("div");
       sheet.append(box);
       sheet.setPointerCapture(e.pointerId);
@@ -1012,24 +1406,39 @@ async function editor(review = false) {
         v = clamp((p.clientY - r.top) / r.height, 0, 1);
         box.style.cssText = `position:absolute;border:2px dashed #4338ca;background:#4338ca20;left:${100 * Math.min(u, x)}%;top:${100 * Math.min(v, y)}%;width:${100 * Math.abs(u - x)}%;height:${100 * Math.abs(v - y)}%`;
       };
+      const updateBox = sheet.onpointermove;
+      const preview = () => {
+        const rect = {
+          x: (x + u) / 2,
+          y: (y + v) / 2,
+          w: Math.abs(u - x),
+          h: Math.abs(v - y),
+        };
+        const next =
+          rect.w > 0.02 && rect.h > 0.01
+            ? fit(before, rect)
+            : { ...before, x: u, y: v, field: undefined };
+        bound(next);
+        paint(img, next);
+        return next;
+      };
+      sheet.onpointermove = (p) => {
+        updateBox(p);
+        preview();
+      };
       const end = () => {
         box.remove();
-        sheet.onpointermove = sheet.onpointerup = null;
+        sheet.onpointermove = sheet.onpointerup = sheet.onpointercancel = null;
       };
-      sheet.onpointercancel = end;
-      sheet.onpointerup = () => {
+      sheet.onpointercancel = () => {
         end();
-        change(() => {
-          m.x = (x + u) / 2;
-          m.y = (y + v) / 2;
-          const k = Math.min(Math.abs(u - x) / m.w, Math.abs(v - y) / m.h);
-          if (k * m.w > 0.02) {
-            m.w *= k;
-            m.h *= k;
-            m.angle = 0;
-          }
-          bound(m);
-        });
+        refreshMarks();
+      };
+      sheet.onpointerup = (p) => {
+        updateBox(p);
+        const next = preview();
+        end();
+        change(() => Object.assign(m, next));
       };
     };
   }
@@ -1222,7 +1631,7 @@ async function showQR(url) {
 function settings() {
   screen(
     "Settings",
-    `<h1>Settings</h1><div class="card"><b>Local vault</b><p>Your files and marks stay encrypted on this phone. Exported copies are separate.</p>${button("Lock now", lock, "soft")}<h2>Appearance</h2>${row(
+    `<h1>Settings</h1><div class="card"><img class="brand-icon" src="signown-icon.svg" alt=""><b> SignOwn</b><p>Created and published by Abdullah Imran</p></div><div class="card"><b>Local vault</b><p>Your files and marks stay encrypted on this phone. Exported copies are separate.</p>${button("Lock now", lock, "soft")}<h2>Appearance</h2>${row(
       ...["system", "light", "dark"].map((t) =>
         button(
           t,
@@ -1362,7 +1771,7 @@ async function start(unlocked = false) {
         : [],
       files: [],
     };
-    app.innerHTML = `<section class="hero">${icon("Sign", 64)}<h1>Welcome to SignOwn</h1><p>Scan your signature, make a stamp and sign privately on this phone.</p>${button(
+    app.innerHTML = `<section class="hero"><img class="brand-welcome" src="signown-icon.svg" alt="SignOwn"><h1>Welcome to SignOwn</h1><p>Created by Abdullah Imran</p><p>Scan your signature, make a stamp and sign privately on this phone.</p>${button(
       "Continue offline",
       async () => {
         await phone("unlock", "vault");

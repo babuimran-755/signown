@@ -157,3 +157,25 @@ export function lettering({ text, top, bottom, shape, ink, font, logo }) {
   label(text, stamp ? 165 : 295, logo ? 110 : 0, round ? 810 : 1240);
   return c;
 }
+
+// Already-cut-out artwork should keep its antialiased edges and original ink.
+export function transparentArtwork(c) {
+  const pixels = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+  let clear = 0;
+  for (let i = 3; i < pixels.length; i += 4) {
+    if (pixels[i] < 16 && ++clear > c.width * c.height * 0.01) return true;
+  }
+  return false;
+}
+export function preserveInk(photo, color) {
+  const copy = scale(photo);
+  if (color) {
+    const g = copy.getContext("2d");
+    g.save();
+    g.globalCompositeOperation = "source-in";
+    g.fillStyle = color;
+    g.fillRect(0, 0, copy.width, copy.height);
+    g.restore();
+  }
+  return copy;
+}

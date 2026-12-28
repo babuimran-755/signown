@@ -77,7 +77,12 @@ export async function finalize(
   let pdf = await PDF.load(bytes.slice(), { credentials: inputPassword });
   if (pdf.isEncrypted && !pdf.isAuthenticated)
     throw Error("Wrong PDF password");
-  if (pdf.getForm()?.hasSignatures)
+  if (
+    pdf
+      .getForm()
+      ?.getSignatureFields()
+      .some((f) => f.isSigned())
+  )
     throw Error(
       "This document is already signed. Use the original unsigned copy.",
     );
@@ -100,7 +105,7 @@ export async function finalize(
   const result = await pdf.sign({
     signer,
     reason: "Approved on device",
-    fieldName: "SignOwn",
+    fieldName: marks.find((m) => m.field)?.field || "SignOwn",
   });
   const fingerprint = await verify(result.bytes);
   if (fingerprint !== hash(signer.spki)) throw Error("Unexpected signing key");

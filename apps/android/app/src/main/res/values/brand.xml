@@ -1,0 +1,1 @@
+<resources><color name="signown_indigo">#4338CA</color><style name="SignOwnTheme" parent="android:style/Theme.Material.Light.NoActionBar"><item name="android:windowBackground">@drawable/signown_startup</item><item name="android:colorAccent">@color/signown_indigo</item></style></resources>
